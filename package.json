@@ -1,0 +1,13 @@
+{
+  "name": "texa-addon",
+  "version": "1.1.2",
+  "description": "Texa Stremio stream addon featuring BingeBang, 4kHdHub, AnimeSalt & Miruro",
+  "main": "server.js",
+  "scripts": {
+    "start": "node --max-old-space-size=384 server.js",
+    "test": "node test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
