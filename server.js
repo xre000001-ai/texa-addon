@@ -152,7 +152,7 @@ const BB_M3U8_CACHE_TTL = 45 * 1000;
 
 async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
   const publicBaseUrl = getPublicBaseUrl(req);
-  const effectiveTmo = tmoMs >= 2000 ? tmoMs : 8200;
+  const effectiveTmo = tmoMs >= 2000 ? tmoMs : 9500;
   const key = `${publicBaseUrl}|${type}|${rawId}|${cfg.bingebang ? 1 : 0}|${cfg.hub4k ? 1 : 0}|${cfg.animesalt ? 1 : 0}|${cfg.miruro ? 1 : 0}|${effectiveTmo}`;
 
   let work = INFLIGHT.get(key);
