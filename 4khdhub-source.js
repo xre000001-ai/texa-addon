@@ -956,33 +956,94 @@ function isBadHeaderBytes(chunk) {
   return head.startsWith('<!doc') || head.startsWith('<html') || head.startsWith('<?xml') || head.startsWith('<error') || head.startsWith('{"error');
 }
 
+const _hostPerf = new Map();
+const HOST_PERF_TTL = 10 * 60 * 1000;
+function hostOfUrl(u) { try { return new URL(String(u || '')).hostname.toLowerCase(); } catch { return ''; } }
+function recordHostPerf(url, ok, ttfbMs = 0, kbps = 0) {
+  const h = hostOfUrl(url);
+  if (!h) return;
+  const now = Date.now();
+  let cur = _hostPerf.get(h);
+  if (!cur || now - cur.ts > HOST_PERF_TTL) cur = { ok: 0, fail: 0, ewmaMs: 0, ewmaKbps: 0, ts: now };
+  cur.ts = now;
+  if (ok) {
+    cur.ok++;
+    if (ttfbMs > 0) cur.ewmaMs = cur.ewmaMs ? Math.round(cur.ewmaMs * 0.4 + ttfbMs * 0.6) : ttfbMs;
+    if (kbps > 0) cur.ewmaKbps = cur.ewmaKbps ? Math.round(cur.ewmaKbps * 0.4 + kbps * 0.6) : kbps;
+  } else {
+    cur.fail++;
+  }
+  if (_hostPerf.size > 120) _hostPerf.delete(_hostPerf.keys().next().value);
+  _hostPerf.set(h, cur);
+}
+function hostPenalty(entry) {
+  const h = hostOfUrl(entry && entry.stream && entry.stream.url);
+  const st = h ? _hostPerf.get(h) : null;
+  if (st && Date.now() - st.ts <= HOST_PERF_TTL) {
+    if (st.fail >= 2 && st.ok === 0) return 3;
+    if (st.ewmaKbps > 0 && st.ewmaKbps < 800) return 2; // < 0.8 MB/s throttled mirror
+    if (st.ewmaMs > 1800) return 1;
+  }
+  if (entry && entry._kbps > 0 && entry._kbps < 800) return 2;
+  if (entry && entry._ttfbMs > 1800) return 1;
+  return 0;
+}
+function streamableTier(entry) {
+  const mb = (entry && entry.mb) || 0;
+  const res = entry && entry.res;
+  if (!mb) return 1;
+  if (res === '2160P') return mb <= 38000 ? 2 : (mb <= 50000 ? 1 : 0);
+  if (res === '1080P') return mb <= 24000 ? 2 : 1;
+  return 2;
+}
+
 async function probeRange(url, headers, timeoutMs = 2400) {
+  const t0 = Date.now();
   const res = await fetch(url, {
     headers,
     redirect: 'follow',
     signal: AbortSignal.timeout(timeoutMs),
   });
+  const ttfbMs = Date.now() - t0;
   const ct = (res.headers.get('content-type') || '').toLowerCase();
   if (res.status !== 200 && res.status !== 206) {
     try { if (res.body && res.body.cancel) await res.body.cancel(); } catch { /* ignore */ }
-    return { ok: false, status: res.status, badBody: false };
+    recordHostPerf(url, false, ttfbMs, 0);
+    return { ok: false, status: res.status, badBody: false, ttfbMs, kbps: 0 };
   }
   if (/text\/|html|json|xml|zip|rar|7z|x-tar|gzip|bittorrent/i.test(ct)) {
     try { if (res.body && res.body.cancel) await res.body.cancel(); } catch { /* ignore */ }
-    return { ok: false, status: res.status, badBody: true };
+    recordHostPerf(url, false, ttfbMs, 0);
+    return { ok: false, status: res.status, badBody: true, ttfbMs, kbps: 0 };
   }
-  // Peek initial bytes to reject disguised HTML/JSON error pages or ZIP/RAR archives
+  // Peek initial bytes (up to ~192KB / 650ms burst) to reject disguised HTML/ZIP & measure speed
+  let kbps = 0;
   try {
     const reader = res.body && res.body.getReader ? res.body.getReader() : null;
     if (reader) {
-      const { value } = await reader.read();
-      try { await reader.cancel(); } catch { /* ignore */ }
-      if (isBadHeaderBytes(value)) {
-        return { ok: false, status: res.status, badBody: true };
+      let bytes = 0;
+      const tRead = Date.now();
+      const first = await reader.read();
+      if (first && first.value) {
+        if (isBadHeaderBytes(first.value)) {
+          try { await reader.cancel(); } catch { /* ignore */ }
+          recordHostPerf(url, false, ttfbMs, 0);
+          return { ok: false, status: res.status, badBody: true, ttfbMs, kbps: 0 };
+        }
+        bytes += first.value.length;
       }
+      while (!first.done && bytes < 196608 && Date.now() - tRead < 650 && Date.now() - t0 < timeoutMs - 150) {
+        const next = await reader.read();
+        if (next.done || !next.value) break;
+        bytes += next.value.length;
+      }
+      try { await reader.cancel(); } catch { /* ignore */ }
+      const dtSec = Math.max(0.05, (Date.now() - tRead) / 1000);
+      if (bytes >= 65536) kbps = Math.round((bytes / 1024) / dtSec);
     }
   } catch { /* ignore peek read errors if status/ct already valid */ }
-  return { ok: true, status: res.status, badBody: false };
+  recordHostPerf(url, true, ttfbMs, kbps);
+  return { ok: true, status: res.status, badBody: false, ttfbMs, kbps };
 }
 
 function isWorkersUrl(url) {
@@ -1000,11 +1061,17 @@ async function verifyPlayableStream(entry, timeoutMs = 1800) {
 
   try {
     const r1 = await probeWithHeaders(stream.url, {});
-    if (r1.ok) return true;
+    if (r1.ok) {
+      if (entry && typeof entry === 'object') { entry._ttfbMs = r1.ttfbMs || 0; entry._kbps = r1.kbps || 0; }
+      return true;
+    }
     if (workers && (r1.status === 403 || r1.status === 429 || r1.status >= 500)) {
       await new Promise((r) => setTimeout(r, 250));
       const r1Retry = await probeWithHeaders(stream.url, {}, Math.min(timeoutMs, 1600));
-      if (r1Retry.ok) return true;
+      if (r1Retry.ok) {
+        if (entry && typeof entry === 'object') { entry._ttfbMs = r1Retry.ttfbMs || 0; entry._kbps = r1Retry.kbps || 0; }
+        return true;
+      }
     }
     const pxlM = /^https:\/\/pixeldrain\.(dev|com)(\/api\/file\/[A-Za-z0-9_-]+(?:\?download)?)$/i.exec(stream.url);
     if (pxlM) {
@@ -1012,12 +1079,14 @@ async function verifyPlayableStream(entry, timeoutMs = 1800) {
       const rAlt = await probeWithHeaders(altUrl, {}, Math.min(timeoutMs, 1500));
       if (rAlt.ok) {
         stream.url = altUrl;
+        if (entry && typeof entry === 'object') { entry._ttfbMs = rAlt.ttfbMs || 0; entry._kbps = rAlt.kbps || 0; }
         return true;
       }
     }
     if (!workers && (r1.status === 401 || r1.status === 403) && referer) {
       const r2 = await probeWithHeaders(stream.url, { Referer: referer }, Math.min(timeoutMs, 1500));
       if (r2.ok) {
+        if (entry && typeof entry === 'object') { entry._ttfbMs = r2.ttfbMs || 0; entry._kbps = r2.kbps || 0; }
         if (stream.behaviorHints) {
           stream.behaviorHints.notWebReady = true;
           if (!stream.behaviorHints.proxyHeaders) stream.behaviorHints.proxyHeaders = { request: { 'User-Agent': PLAY_UA } };
@@ -1115,15 +1184,30 @@ async function get4kHdHubStreams(meta, deadlineMs = Date.now() + 7200) {
 
     if (!liveEntries.length) continue;
 
-    // Sort highest resolution -> non-CF-Workers reliability -> H.264/H.265 ahead of AV1/VC-1 -> largest size first
+function audioSortWeight(entry) {
+  const t = String((entry && entry.stream && entry.stream.title) || '');
+  if (/Multi Audio|Dual Audio/i.test(t)) return 2;
+  if (/English/i.test(t)) return 1;
+  return 0;
+}
+
+    // Sort highest resolution -> healthy fast non-throttled host -> stream-friendly bitrate ahead of 60-82GB remuxes -> non-CF-Workers -> multi/dual audio -> H.264/H.265 -> fastest mirror -> largest within tier
     liveEntries.sort((a, b) => {
       const rd = weightRes(b.res) - weightRes(a.res);
       if (rd !== 0) return rd;
+      const penDiff = hostPenalty(a) - hostPenalty(b);
+      if (penDiff !== 0) return penDiff;
       const relA = a.server === 'CF-Workers' ? 0 : 1;
       const relB = b.server === 'CF-Workers' ? 0 : 1;
       if (relB !== relA) return relB - relA;
+      const stDiff = streamableTier(b) - streamableTier(a);
+      if (stDiff !== 0) return stDiff;
+      const audDiff = audioSortWeight(b) - audioSortWeight(a);
+      if (audDiff !== 0) return audDiff;
       const cd = weightCodec(b.codec) - weightCodec(a.codec);
       if (cd !== 0) return cd;
+      const kDiff = (b._kbps || 0) - (a._kbps || 0);
+      if (Math.abs(kDiff) >= 1200) return kDiff;
       return (b.mb || 0) - (a.mb || 0);
     });
 
@@ -1147,4 +1231,6 @@ module.exports = {
   matchesSeasonText,
   pickBestCard,
   weightCodec,
+  streamableTier,
+  hostPenalty,
 };

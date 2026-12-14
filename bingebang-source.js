@@ -775,6 +775,12 @@ async function getBingeBangStreams(meta, publicBaseUrl, deadlineMs = 0) {
   if (coldPool && Date.now() < _cfBlockedUntil) return [];
   const mrCount = miruroPool && miruroPool.getFastNodes ? miruroPool.getFastNodes(1).length : 0;
   if (coldPool && mrCount === 0) return [];
+  if (coldPool && !process.env.BB_FORCE_COLD_SEARCH) {
+    // When bingebang.sx is Cloudflare-JS-challenged across all IPs (totalGood === 0),
+    // skip slow cold search attempts until bb-pool-daemon verifies a working exit.
+    _cfBlockedUntil = Date.now() + CF_COOLDOWN_MS;
+    return [];
+  }
   let searchHit = null;
   let activeBase = MIRRORS[0];
   const maxMirrors = coldPool ? 1 : Math.min(MIRRORS.length, 2);

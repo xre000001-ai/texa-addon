@@ -1428,9 +1428,9 @@ function startDaemon() {
         stdio: 'ignore',
         detached: false,
         env: Object.assign({}, process.env, {
-          BB_S1W: process.env.BB_S1W || '64',
-          BB_S2W: process.env.BB_S2W || '24',
-          BB_DN: process.env.BB_DN || '2500',
+          BB_S1W: process.env.BB_S1W || '128',
+          BB_S2W: process.env.BB_S2W || '32',
+          BB_DN: process.env.BB_DN || '3500',
           BB_DMS: process.env.BB_DMS || '180000',
           BB_MAX: process.env.BB_MAX || '300',
         }),
