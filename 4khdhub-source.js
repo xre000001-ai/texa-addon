@@ -1211,17 +1211,20 @@ function audioSortWeight(entry) {
   return 0;
 }
 
-    // Sort highest resolution -> healthy fast non-throttled host -> stream-friendly bitrate ahead of 60-82GB remuxes -> non-CF-Workers -> multi/dual audio -> H.264/H.265 -> fastest mirror -> largest within tier
+    // Sort highest resolution -> dead-host penalty -> stream-friendly bitrate ahead of 60-82GB remuxes -> non-CF-Workers -> soft speed penalty -> multi/dual audio -> H.264/H.265 -> fastest mirror -> largest within tier
     liveEntries.sort((a, b) => {
       const rd = weightRes(b.res) - weightRes(a.res);
       if (rd !== 0) return rd;
-      const penDiff = hostPenalty(a) - hostPenalty(b);
-      if (penDiff !== 0) return penDiff;
+      const deadA = hostPenalty(a) >= 3 ? 1 : 0;
+      const deadB = hostPenalty(b) >= 3 ? 1 : 0;
+      if (deadA !== deadB) return deadA - deadB;
       const relA = a.server === 'CF-Workers' ? 0 : 1;
       const relB = b.server === 'CF-Workers' ? 0 : 1;
       if (relB !== relA) return relB - relA;
       const stDiff = streamableTier(b) - streamableTier(a);
       if (stDiff !== 0) return stDiff;
+      const penDiff = hostPenalty(a) - hostPenalty(b);
+      if (penDiff !== 0) return penDiff;
       const audDiff = audioSortWeight(b) - audioSortWeight(a);
       if (audDiff !== 0) return audDiff;
       const cd = weightCodec(b.codec) - weightCodec(a.codec);
