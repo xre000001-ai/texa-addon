@@ -1123,8 +1123,30 @@ async function get4kHdHubStreams(meta, deadlineMs = Date.now() + 7200) {
     const items = extractDownloadItems(html, meta, pageUrl);
     if (!items.length) continue;
 
-    // Prioritize 2160p/1080p/720p over 480p before slicing so high-quality items are never dropped
-    items.sort((a, b) => weightRes(qualityOf(b.context)) - weightRes(qualityOf(a.context)));
+    // Prioritize 2160p/1080p/720p over 480p and stream-friendly sizes (<=38GB 4K / <=22GB 1080p) ahead of 60-82GB remuxes before slicing/resolving
+    const itemMb = (ctx) => {
+      const m = /(\d+(?:\.\d+)?)\s*(GB|MB)\b/i.exec(String(ctx || ''));
+      if (!m) return 0;
+      const v = parseFloat(m[1]);
+      return m[2].toUpperCase() === 'GB' ? v * 1024 : v;
+    };
+    const itemTier = (ctx, q) => {
+      const mb = itemMb(ctx);
+      if (!mb) return 1;
+      if (q === '2160P') return mb <= 38000 ? 2 : (mb <= 50000 ? 1 : 0);
+      if (q === '1080P') return mb <= 24000 ? 2 : 1;
+      return 2;
+    };
+    items.sort((a, b) => {
+      const qa = qualityOf(a.context), qb = qualityOf(b.context);
+      const rd = weightRes(qb) - weightRes(qa);
+      if (rd !== 0) return rd;
+      const td = itemTier(b.context, qb) - itemTier(a.context, qa);
+      if (td !== 0) return td;
+      const ma = /multi|dual/i.test(a.context || '') ? 1 : 0;
+      const mb = /multi|dual/i.test(b.context || '') ? 1 : 0;
+      return mb - ma;
+    });
 
     // Pipeline resolve + verify per item (and per HubCloud/HubDrive sub-step!) up to softDeadline
     // so fast PixelDrain/FSL/ZipDisk links are NEVER lost if another item or HubDrive stalls.
@@ -1168,14 +1190,14 @@ async function get4kHdHubStreams(meta, deadlineMs = Date.now() + 7200) {
         resolve();
       };
       const hardTimer = setTimeout(finish, remWait);
-      const threshold = Math.min(pickedItems.length, Math.max(3, Math.ceil(pickedItems.length * 0.6)));
+      const threshold = Math.min(pickedItems.length, Math.max(4, Math.ceil(pickedItems.length * 0.75)));
       for (const it of pickedItems) {
         resolveDownloadItem(it, pageUrl, meta.runtime, meta, verifyBatch)
           .catch(() => [])
           .finally(() => {
             doneCount++;
             if (doneCount >= pickedItems.length) return finish();
-            if (!graceTimer && liveEntries.length >= 2 && doneCount >= threshold) {
+            if (!graceTimer && liveEntries.length >= 4 && doneCount >= threshold) {
               graceTimer = setTimeout(finish, Math.min(450, Math.max(50, softDeadline - Date.now())));
             }
           });
