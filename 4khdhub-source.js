@@ -981,9 +981,9 @@ function hostPenalty(entry) {
   const st = h ? _hostPerf.get(h) : null;
   if (st && Date.now() - st.ts <= HOST_PERF_TTL) {
     if (st.fail >= 2 && st.ok === 0) return 3;
-    if (st.ewmaKbps > 0 && st.ewmaKbps < 500) return 2; // < 0.5 MB/s severely throttled mirror
+    if (st.ewmaKbps > 0 && st.ewmaKbps < 150) return 2; // < 150 KB/s severely throttled mirror
   }
-  if (entry && entry._kbps > 0 && entry._kbps < 500) return 2;
+  if (entry && entry._kbps > 0 && entry._kbps < 150) return 2;
   return 0;
 }
 function streamableTier(entry) {
