@@ -66,7 +66,7 @@ function mergeVerifiedFile() {
     const raw = JSON.parse(fs.readFileSync(VERIFIED_FILE, 'utf8'));
     if (!raw || typeof raw !== 'object') return 0;
     const now = Date.now();
-    const maxMs = Number(process.env.MPOOL_MSMAX || 4200);
+    const maxMs = Number(process.env.MPOOL_MSMAX || 2600);
     const maxAge = _nodes.size <= SEED_PROXIES.length ? 30 * 24 * 3600 * 1000 : 4 * 3600 * 1000;
     let added = 0;
     for (const [px, info] of Object.entries(raw)) {
@@ -393,7 +393,10 @@ async function fetchViaProxy(px, urlStr, opts = {}) {
 
 function selectRaceNodes(n = 6, exclude = null) {
   const now = Date.now();
-  const avail = [..._nodes.values()].filter((x) => x.banUntil <= now && (!exclude || !exclude.has(x.px)));
+  const verified = [..._nodes.values()].filter((x) => x.ok > 0 && x.banUntil <= now && (!exclude || !exclude.has(x.px)));
+  const avail = verified.length >= n
+    ? verified
+    : [..._nodes.values()].filter((x) => x.banUntil <= now && (!exclude || !exclude.has(x.px)));
   avail.sort((a, b) => nodeScore(a) - nodeScore(b));
   let list = avail;
   if (list.length < n) {
@@ -405,9 +408,20 @@ function selectRaceNodes(n = 6, exclude = null) {
   if (!list.length) list = [..._nodes.values()].filter((x) => !exclude || !exclude.has(x.px));
   if (!list.length) return [];
 
-  // Pick across top healthy band + light round-robin so wave1 always keeps fast nodes
+  // Pick across top healthy band + diversify with SOCKS5/lower-band nodes so dead HTTP batches never stall Wave 1
   const picked = [];
   const start = (_rrNode++) % Math.min(list.length, 3);
+  const socks = list.filter((x) => x.px.startsWith('socks5://'));
+  const httpList = list.filter((x) => !x.px.startsWith('socks5://'));
+  const sWant = Math.min(socks.length, Math.max(2, Math.ceil(n / 3)));
+  for (let i = 0; i < socks.length && picked.length < sWant; i++) {
+    const cand = socks[(start + i) % socks.length];
+    if (cand && !picked.includes(cand.px)) picked.push(cand.px);
+  }
+  for (let i = 0; i < httpList.length && picked.length < n; i++) {
+    const cand = httpList[(start + i) % httpList.length];
+    if (cand && !picked.includes(cand.px)) picked.push(cand.px);
+  }
   for (let i = 0; i < list.length && picked.length < n; i++) {
     const cand = list[(start + i) % list.length];
     if (cand && !picked.includes(cand.px)) picked.push(cand.px);
@@ -450,7 +464,8 @@ function raceWave(candidates, buildPathOrUrl, opts, startMirror, waveTimeoutMs) 
         signal: ac.signal,
       }).then((res) => {
         const ms = Date.now() - t0;
-        if (acceptFn(res)) {
+        const rawTxt = res && res.body ? res.body.slice(0, 200).toString('utf8') : '';
+        if (!/REMOTE_ADDR\s*=/i.test(rawTxt) && acceptFn(res)) {
           recordSuccess(px, ms);
           if (!settled) {
             settled = true;
@@ -489,7 +504,7 @@ async function raceMiruro(buildPathOrUrl, opts = {}) {
 
   const deadline = Date.now() + timeoutMs;
   const startMirror = (_rrMirror++) % MIRURO_HOSTS.length;
-  const w1Timeout = timeoutMs >= 2600 ? Math.min(2000, timeoutMs - 900) : timeoutMs;
+  const w1Timeout = timeoutMs >= 2600 ? Math.min(3800, Math.floor(timeoutMs * 0.8)) : timeoutMs;
 
   try {
     return await raceWave(wave1, buildPathOrUrl, opts, startMirror, w1Timeout);
@@ -520,7 +535,7 @@ async function probeNode(px, timeoutMs = 4200) {
     const r = await fetchViaProxy(px, `https://${host}/search/__data.json?q=Solo`, { timeoutMs });
     const ms = Date.now() - t0;
     const txt = r.body ? r.body.toString('utf8') : '';
-    const ok = r.status === 200 && txt.includes('"type":"data"') && txt.includes('"nodes"') && !txt.includes('Attention Required!');
+    const ok = r.status === 200 && txt.includes('"type":"data"') && txt.includes('"nodes"') && !txt.includes('Attention Required!') && !/REMOTE_ADDR\s*=/i.test(txt);
     if (ok) recordSuccess(px, ms);
     else recordFailure(px, r.status === 403 ? 5 * 60 * 1000 : 120 * 1000);
     return { px, ok, ms, status: r.status };
@@ -528,6 +543,27 @@ async function probeNode(px, timeoutMs = 4200) {
     recordFailure(px, 120 * 1000);
     return { px, ok: false, ms: Date.now() - t0, err: e.message };
   }
+}
+
+function saveVerifiedFile() {
+  try {
+    const now = Date.now();
+    let out = {};
+    try { out = JSON.parse(fs.readFileSync(VERIFIED_FILE, 'utf8')) || {}; } catch { out = {}; }
+    for (const px of _dropped) delete out[px];
+    for (const n of _nodes.values()) {
+      if (n.ok > 0 && n.banUntil <= now) {
+        out[n.px] = { ms: n.ms, ts: n.ts || now, ok: n.ok };
+      }
+    }
+    const entries = Object.entries(out)
+      .sort((a, b) => (b[1].ts || 0) - (a[1].ts || 0))
+      .slice(0, Number(process.env.MPOOL_MAX || 450));
+    if (entries.length >= 10) {
+      fs.writeFileSync(VERIFIED_FILE + '.tmp', JSON.stringify(Object.fromEntries(entries), null, 2));
+      fs.renameSync(VERIFIED_FILE + '.tmp', VERIFIED_FILE);
+    }
+  } catch { /* ignore */ }
 }
 
 async function refreshPool(force = false) {
@@ -554,6 +590,7 @@ async function refreshPool(force = false) {
     for (let i = 0; i < toProbe.length; i += 48) {
       await Promise.all(toProbe.slice(i, i + 48).map((px) => probeNode(px, 3400)));
     }
+    saveVerifiedFile();
     return [..._nodes.values()].filter((n) => n.banUntil <= Date.now() && n.ok > 0).length;
   })().finally(() => {
     _refreshing = null;

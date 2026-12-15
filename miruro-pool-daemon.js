@@ -48,7 +48,7 @@ setInterval(() => {
 const WORKERS = Math.max(4, Number(process.env.MPOOL_DW || 72));
 const PER_CYCLE = Math.max(100, Number(process.env.MPOOL_DN || 7500));
 const CYCLE_MS = Math.max(30000, Number(process.env.MPOOL_DMS || 180000));
-const MS_MAX = Math.max(1500, Number(process.env.MPOOL_MSMAX || 4200));
+const MS_MAX = Math.max(1500, Number(process.env.MPOOL_MSMAX || 2400));
 const KEEP_MS = Math.max(300000, Number(process.env.MPOOL_FKEEP || 2700000)); // 45 min
 const MAX_VERIFIED = Number(process.env.MPOOL_MAX || 450);
 
@@ -307,7 +307,7 @@ async function probeMiruroHost(px, host, timeoutMs) {
         try { body = zlib.gunzipSync(body); } catch { /* ignore */ }
       }
       const txt = body.toString('utf8');
-      if (!txt.includes('"type":"data"') || !txt.includes('"nodes"') || txt.includes('Attention Required!')) {
+      if (!txt.includes('"type":"data"') || !txt.includes('"nodes"') || txt.includes('Attention Required!') || /REMOTE_ADDR\s*=/i.test(txt)) {
         return reject(new Error('bad-payload'));
       }
       resolve(Date.now() - t0);

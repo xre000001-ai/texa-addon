@@ -202,7 +202,7 @@ async function searchMiruro(query, timeoutMs = 4200) {
 
   const path = `/search/__data.json?q=${encodeURIComponent(query)}`;
   const res = await miruroPool.raceMiruro(path, {
-    count: 6,
+    count: 10,
     timeoutMs,
     accept: isValidMiruroJson,
   }).catch(() => null);
@@ -271,8 +271,8 @@ async function fetchWatchPage(animeId, episodeNum, timeoutMs = 4500, slugHint = 
 
   const slug = slugHint || '-';
   let res = await miruroPool.raceMiruro(`/watch/${encodeURIComponent(animeId)}/${encodeURIComponent(slug)}/__data.json?ep=${ep}`, {
-    count: 6,
-    timeoutMs: Math.min(timeoutMs, 3800),
+    count: 10,
+    timeoutMs: Math.min(timeoutMs, 4800),
     accept: isValidMiruroJson,
   }).catch(() => null);
   if (!res) return null;
@@ -282,8 +282,8 @@ async function fetchWatchPage(animeId, episodeNum, timeoutMs = 4500, slugHint = 
     const [pPart, qPart] = parsed.redirect.split('?');
     const redirPath = `${pPart.replace(/\/+$/, '')}/__data.json?${qPart || `ep=${ep}`}`;
     res = await miruroPool.raceMiruro(redirPath, {
-      count: 6,
-      timeoutMs: Math.min(timeoutMs, 3200),
+      count: 10,
+      timeoutMs: Math.min(timeoutMs, 4200),
       accept: isValidMiruroJson,
     }).catch(() => null);
     if (!res) return null;
@@ -423,7 +423,7 @@ async function resolveWatchForMeta(meta, deadlineMs) {
   const firstWatch = await fetchWatchPage(
     directPick.id,
     firstEpToFetch,
-    Math.min(3600, Math.max(1500, deadlineMs - Date.now() - 1500)),
+    Math.min(4800, Math.max(1800, deadlineMs - Date.now() - 1300)),
     slugifyMiruroTitle(directPick)
   );
   if (!firstWatch) return null;

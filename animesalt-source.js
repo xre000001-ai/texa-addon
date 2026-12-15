@@ -179,7 +179,7 @@ function decryptCryptoJsAesJson(jsonStr, passphrase) {
 function isBlockedBody(text) {
   if (!text) return false;
   const head = text.slice(0, 800);
-  return /Attention Required!\s*\|\s*Cloudflare|<title>Just a moment\.\.\.<\/title>|cf-browser-verification/i.test(head);
+  return /Attention Required!\s*\|\s*Cloudflare|<title>Just a moment\.\.\.<\/title>|cf-browser-verification|REMOTE_ADDR\s*=|REQUEST_METHOD\s*=|HTTP_HOST\s*=/i.test(head);
 }
 
 async function fetchAsWithFallback(url, opts = {}) {
