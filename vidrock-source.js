@@ -202,7 +202,9 @@ async function getVidRockStreams(meta, publicBaseUrl, deadlineMs) {
       if (!refRes || !refRes.ok) return null;
       const body = await refRes.text();
       if (!body.includes('#EXTM3U')) return null;
-      const needProxy = !directRes || !directRes.ok;
+      // Signed VidRock CDNs (hscow/planetaryodyssey/ngcloud) are IP-bound or Referer-gated;
+      // always serve via /vr-play/ proxy so every client IP plays cleanly with zero 403s.
+      const needProxy = true;
       const { variants, q } = inferQualityFromUrl(url, body);
       return { srv, url, body, needProxy, variants, q };
     } catch {
