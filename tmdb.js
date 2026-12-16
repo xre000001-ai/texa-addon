@@ -180,12 +180,16 @@ async function resolveMeta(type, rawId) {
       let imdbId = parsed.imdbId;
 
       if (!tmdbId && imdbId) {
+        const findP = getJson(
+          `${TMDB_API}/find/${encodeURIComponent(imdbId)}?api_key=${TMDB_KEY}&external_source=imdb_id`,
+          3600
+        ).catch(() => getJson(
+          `${TMDB_API}/find/${encodeURIComponent(imdbId)}?api_key=${TMDB_KEY}&external_source=imdb_id`,
+          2800
+        ).catch(() => null));
         const [find, cineEarly] = await Promise.all([
-          getJson(
-            `${TMDB_API}/find/${encodeURIComponent(imdbId)}?api_key=${TMDB_KEY}&external_source=imdb_id`,
-            2000
-          ).catch(() => null),
-          getCinemetaJson(parsed.isSeries ? 'series' : 'movie', imdbId, 1900),
+          findP,
+          getCinemetaJson(parsed.isSeries ? 'series' : 'movie', imdbId, 2400),
         ]);
         if (find) {
           const list = parsed.isSeries ? find.tv_results : find.movie_results;

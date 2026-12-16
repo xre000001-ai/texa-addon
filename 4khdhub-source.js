@@ -344,7 +344,7 @@ async function raceFirstTruthy(promises) {
   });
 }
 
-async function fetchPageHtmlCached(pageUrl, referer, timeoutMs = 3400) {
+async function fetchPageHtmlCached(pageUrl, referer, timeoutMs = 4500) {
   const cached = _pageHtmlCache.get(pageUrl);
   if (cached && Date.now() - cached.at < PAGE_HTML_TTL) return cached.html;
   const html = await fetchText(pageUrl, referer, timeoutMs);

@@ -15,15 +15,12 @@ const {
   weightCodec,
 } = require('./4khdhub-source');
 const {
-  decryptXorBlock,
-  signPlayToken,
-  verifyPlayToken,
-  rewriteM3u8,
-  parseQuality,
-  parseVariantQuality,
-  inspectHlsPlaylist,
-  mapSubtitles,
-} = require('./bingebang-source');
+  decryptUrl: vrDecryptUrl,
+  signVrToken,
+  verifyVrToken,
+  rewriteVrM3u8,
+} = require('./vidrock-source');
+const { absApiUrl: cyAbsUrl, parseQuality: cyParseQuality } = require('./cyneva-source');
 const {
   parseSearchResults,
   pickBestResult,
@@ -93,78 +90,15 @@ async function runUnitTests() {
   assert.match(fslEntry.stream.title, /^\u29c9 Inception \| 2010 \|\n \u2318 4kHdHub \u2317 .*10Bit.*HDR.*DDP 5\.1.* \u2022 FSL$/);
   assert.equal(fslEntry.stream.description, fslEntry.stream.title);
 
-  console.log('2. Unit: BingeBang XOR, tokens, qualities, audio inspection, pinned M3U8 rewrite...');
-  const sampleText = 'window.__BB_PLAYER__ = { ticket: "TEST_TICKET_123" };';
-  const k = [13, 42, 77];
-  const d = [...Buffer.from(sampleText, 'utf8')].map((b, i) => b ^ k[i % k.length]);
-  assert.equal(decryptXorBlock(`<script>var k=[${k.join(',')}],d=[${d.join(',')}];</script>`), sampleText);
-
-  const tok = signPlayToken({ u: 'https://example.com/master.m3u8', px: '1.2.3.4:8080', m: 1 });
-  const decTok = verifyPlayToken(tok);
-  assert.equal(decTok.u, 'https://example.com/master.m3u8');
-  assert.equal(verifyPlayToken(tok + 'tamper'), null);
-
-  assert.equal(parseQuality('720p').label, '720p');
-  assert.equal(parseQuality('480p').label, '480p');
-  assert.equal(parseQuality('4K ULTRA HD').label, '2160p');
-
-  const subs = mapSubtitles([
-    { lang: 'en', label: 'English', url: 'https://s.test/en.vtt' },
-    { lang: 'hi', label: 'Hindi', url: 'https://s.test/hi.vtt' },
-    { lang: 'ar', label: 'Arabic', url: 'https://s.test/ar.vtt' },
-  ]);
-  assert.equal(subs.length, 3, 'All subtitle languages should be preserved');
-
-  const m3u8 = [
-    '#EXTM3U',
-    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="https://cdn.test/audio_no_ext"',
-    '#EXT-X-STREAM-INF:BANDWIDTH=1000000',
-    'variant_no_ext?token=1',
-    '#EXTINF:4.0,',
-    'seg0.ts',
-  ].join('\n');
-  const rewritten = rewriteM3u8(m3u8, 'https://cdn.test/master.m3u8', 'direct', 'https://bingebang.sx', 'http://127.0.0.1:7000');
-  const lines = rewritten.split('\n');
-  const audioTok = verifyPlayToken(decodeURIComponent(/t=([^"]+)/.exec(lines[1])[1]));
-  const varTok = verifyPlayToken(decodeURIComponent(/t=([^&\s]+)/.exec(lines[3])[1]));
-  const segTok = verifyPlayToken(decodeURIComponent(/t=([^&\s]+)/.exec(lines[5])[1]));
-  assert.equal(audioTok.m, 1);
-  assert.equal(varTok.m, 1);
-  assert.equal(varTok.u, 'https://cdn.test/variant_no_ext?token=1');
-  assert.equal(segTok.m, undefined);
-  assert.equal(segTok.u, 'https://cdn.test/seg0.ts');
-
-  const directRewritten = rewriteM3u8(m3u8, 'https://cdn.test/master.m3u8', 'direct', 'https://bingebang.sx', 'http://127.0.0.1:7000', 0, true);
-  assert.equal(directRewritten.split('\n')[5], 'https://cdn.test/seg0.ts', 'Direct mode must emit raw segment URLs without proxy');
-
-  const abrMaster = [
-    '#EXTM3U',
-    '#EXT-X-VERSION:7',
-    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="ENGLISH 5.1",LANGUAGE="en",DEFAULT=YES,URI="https://cdn.test/aud_en.m3u8"',
-    '#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x266,AUDIO="audio"',
-    'v360.m3u8',
-    '#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x800,AUDIO="audio"',
-    'v1080.m3u8',
-    '#EXT-X-STREAM-INF:BANDWIDTH=15000000,RESOLUTION=3840x2160,AUDIO="audio"',
-    'v2160.m3u8',
-  ].join('\n');
-  const info1 = inspectHlsPlaylist(abrMaster);
-  assert.equal(info1.isMaster, true);
-  assert.equal(info1.audioLabel, 'English');
-  assert.deepEqual(info1.variants.map((v) => v.label), ['2160p', '1080p', '360p']);
-  assert.equal(parseVariantQuality('RESOLUTION=1920x800').label, '1080p');
-  assert.equal(inspectHlsPlaylist('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x534\nv.m3u8').audioLabel, 'Single Audio');
-  assert.equal(inspectHlsPlaylist('#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,LANGUAGE="en",URI="a"\n#EXT-X-MEDIA:TYPE=AUDIO,LANGUAGE="hi",URI="b"\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1920x1080\nv.m3u8').audioLabel, 'Multi Audio (English • Hindi)');
-
-  const pinned = rewriteM3u8(abrMaster, 'https://cdn.test/master.m3u8', 'direct', 'https://bingebang.sx', 'http://127.0.0.1:7000', 1080);
-  const pLines = pinned.split('\n');
-  assert.equal(pLines.filter((l) => l.startsWith('#EXT-X-STREAM-INF:')).length, 1, 'Pinned playlist must have exactly 1 variant');
-  assert.ok(pLines.some((l) => l.includes('RESOLUTION=1920x800') && l.includes('NAME="1080p"')));
-  const medLine = pLines.find((l) => l.startsWith('#EXT-X-MEDIA:TYPE=AUDIO'));
-  assert.ok(medLine, 'AUDIO media line missing in pinned playlist');
-  const medTok = verifyPlayToken(decodeURIComponent(/t=([^"]+)/.exec(medLine)[1]));
-  assert.equal(medTok.u, 'https://cdn.test/aud_en.m3u8');
-  assert.equal(pLines.some((l) => l.includes('640x266') || l.includes('3840x2160')), false);
+  console.log('2. Unit: VidRock AES-GCM/token/M3U8 & Cyneva URL/quality...');
+  const vrTok = signVrToken({ u: 'https://example.com/master.m3u8', k: 'pl' });
+  assert.equal(verifyVrToken(vrTok).u, 'https://example.com/master.m3u8');
+  assert.equal(verifyVrToken(vrTok + 'tamper'), null);
+  const vrRw = rewriteVrM3u8('#EXTM3U\n#EXTINF:5.0,\nhttps://planetaryodyssey.xyz/seg/abc', 'https://planetaryodyssey.xyz/m.m3u8', 'http://127.0.0.1:7000');
+  assert.ok(vrRw.includes('/vr-play/seg.ts?t='));
+  assert.equal(cyAbsUrl('/api/v1/proxy/hls/x'), 'https://api.cyneva.space/api/v1/proxy/hls/x');
+  assert.equal(cyParseQuality('2160p', ''), 2160);
+  assert.equal(typeof vrDecryptUrl, 'function');
 
   assert.equal(getPublicBaseUrl({ headers: { host: '293c2a7d7dd6-texa' }, socket: {} }), 'https://293c2a7d7dd6-texa.baby-beamup.club');
   assert.equal(getPublicBaseUrl({ headers: { host: '127.0.0.1:7000' }, socket: {} }), 'http://127.0.0.1:7000');
@@ -469,16 +403,37 @@ async function runLiveIntegrationTests() {
     const t0Inc = Date.now();
     const mv = await (await fetch(`${base}/stream/movie/tt1375666.json`)).json();
     const incMs = Date.now() - t0Inc;
-    const bbMv = mv.streams.filter((s) => (s.title || '').includes('\u2318 BingeBang'));
+    const vrMv = mv.streams.filter((s) => (s.title || '').includes('\u2318 VidRock'));
+    const cyMv = mv.streams.filter((s) => (s.title || '').includes('\u2318 Cyneva'));
     const hdMv = mv.streams.filter((s) => (s.title || '').includes('\u2318 4kHdHub'));
-    console.log(`   Inception (${incMs}ms) -> total=${mv.streams.length} (BingeBang=${bbMv.length}, 4kHdHub=${hdMv.length})`);
-    if (bbAvailable || bbMv.length > 0) {
-      assert.ok(bbMv.length >= 2, `Expected >=2 BingeBang movie master streams, got ${bbMv.length}`);
-      assert.match(bbMv[0].name, /^\u25a5 (?:\d{3,4}|Auto) \u25a5$/);
-      assert.match(bbMv[0].title, /^\u29c9 Inception \| 2010 \|\n \u2318 BingeBang \u2317 /);
-    } else {
-      console.log('   [SKIP] BingeBang movie assertions skipped (bingebang.sx CF-challenged: directOk=false, totalGood=0)');
+    console.log(`   Inception (${incMs}ms) -> total=${mv.streams.length} (VidRock=${vrMv.length}, Cyneva=${cyMv.length}, 4kHdHub=${hdMv.length})`);
+    assert.ok(vrMv.length >= 2, `Expected >=2 VidRock movie streams, got ${vrMv.length}`);
+    assert.ok(cyMv.length >= 1, `Expected >=1 Cyneva movie streams, got ${cyMv.length}`);
+    assert.match(vrMv[0].name, /^\u25a5 (?:\d{3,4}|Auto) \u25a5$/);
+    assert.match(vrMv[0].title, /^\u29c9 Inception \| 2010 \|\n \u2318 VidRock \u2022 /);
+    assert.match(cyMv[0].title, /^\u29c9 Inception \| 2010 \|\n \u2318 Cyneva \u2022 /);
+    assert.ok(vrMv.some((s) => Array.isArray(s.subtitles) && s.subtitles.length > 5), 'Expected subtitles on VidRock');
+    assert.ok(cyMv.some((s) => Array.isArray(s.subtitles) && s.subtitles.length > 5), 'Expected subtitles on Cyneva');
+
+    // Verify VidRock proxied & direct HLS playback!
+    const vrProxied = vrMv.find((s) => s.url.includes('/vr-play/'));
+    if (vrProxied) {
+      const m3uRes = await fetch(vrProxied.url, { signal: AbortSignal.timeout(12000) });
+      const m3uTxt = await m3uRes.text();
+      assert.equal(m3uRes.status, 200);
+      assert.ok(m3uTxt.includes('#EXTM3U'), 'Expected valid proxied VidRock M3U8');
+      const nextU = m3uTxt.split('\n').find((l) => l.trim() && !l.startsWith('#'));
+      if (nextU) {
+        const subRes = await fetch(nextU.trim(), { signal: AbortSignal.timeout(12000) });
+        assert.equal(subRes.status, 200);
+      }
+      console.log(`   VidRock proxied HLS verified (${vrProxied._srv})`);
     }
+    const cyRes = await fetch(cyMv[0].url, { headers: cyMv[0].headers || {}, signal: AbortSignal.timeout(12000) });
+    assert.equal(cyRes.status, 200);
+    assert.ok((await cyRes.text()).includes('#EXTM3U'), 'Expected valid Cyneva M3U8');
+    console.log(`   Cyneva live HLS verified (${cyMv[0]._srv})`);
+
     // Any 4kHdHub streams returned must exclude 10Gbps and pass real Range: bytes=0- playback
     assert.equal(hdMv.some((s) => /10\s*gbps|pixel\.hubcloud|gpdl\.hubcloud|testzip\.php/i.test(`${s.name} ${s.title} ${s.url}`)), false, '4kHdHub 10Gbps must be excluded!');
     let hdIncOk = 0;
@@ -528,67 +483,20 @@ async function runLiveIntegrationTests() {
     }
     assert.ok(hdOk >= 2, `Expected >=2 live playable 4kHdHub streams on Street Fighter, got ${hdOk}`);
 
-    const bbHlsList = bbMv.filter((s) => s.title.includes('HLS'));
-    const bbHlsOrdered = [
-      ...bbHlsList.filter((s) => s.name.includes('720')),
-      ...bbHlsList.filter((s) => !s.name.includes('720')),
-    ];
-    let bbHlsOk = 0;
-    for (const bbHls of bbHlsOrdered.slice(0, 4)) {
-      const m3u8Res = await fetch(bbHls.url, { signal: AbortSignal.timeout(15000) }).catch(() => ({ status: 0, text: async () => '' }));
-      const m3u8Txt = await m3u8Res.text();
-      const varCount = m3u8Txt.split('\n').filter((l) => l.startsWith('#EXT-X-STREAM-INF:')).length;
-      console.log(`   BingeBang HLS master check (${bbHls.name}): ${m3u8Res.status} hasEXTM3U=${m3u8Txt.includes('#EXTM3U')} vars=${varCount}`);
-      assert.equal(m3u8Res.status, 200, `Dead BingeBang HLS master card leaked: ${bbHls.title}`);
-      assert.ok(m3u8Txt.includes('#EXTM3U'), `Invalid BingeBang M3U8 body on ${bbHls.title}`);
-      const childUrl = m3u8Txt.split('\n').find((l) => l.trim().startsWith('http'));
-      if (childUrl) {
-        const chRes = await fetch(childUrl.trim(), { signal: AbortSignal.timeout(15000) }).catch(() => ({ status: 0, text: async () => '' }));
-        const chTxt = await chRes.text();
-        console.log(`   BingeBang HLS child check: ${chRes.status} hasEXTM3U=${chTxt.includes('#EXTM3U')}`);
-        if (chRes.status !== 200 || !chTxt.includes('#EXTM3U')) continue;
-        const segUrl = chTxt.split('\n').find((l) => l.trim().startsWith('http'));
-        if (segUrl) {
-          const segRes = await fetch(segUrl.trim(), { headers: { Range: 'bytes=0-65535' }, signal: AbortSignal.timeout(15000) }).catch(() => ({ status: 0, arrayBuffer: async () => new ArrayBuffer(0) }));
-          const segBuf = Buffer.from(await segRes.arrayBuffer());
-          console.log(`   BingeBang HLS segment check: ${segRes.status} bytes=${segBuf.length}`);
-          if ((segRes.status === 200 || segRes.status === 206) && segBuf.length > 500) {
-            bbHlsOk++;
-            break;
-          }
-        }
-      } else {
-        bbHlsOk++;
-        break;
-      }
-    }
-    if (bbHlsList.length > 0 || bbAvailable) {
-      assert.ok(bbHlsOk >= 1, 'Expected at least 1 live playable BingeBang HLS stream');
-    }
-
     // Test Series: Breaking Bad S01E01 (tt0903747:1:1)
     console.log('5. Live series test: Breaking Bad S01E01 (tt0903747:1:1)...');
     const tv = await (await fetch(`${base}/stream/series/tt0903747:1:1.json`)).json();
-    const bbTv = tv.streams.filter((s) => (s.title || '').includes('\u2318 BingeBang'));
+    const vrTv = tv.streams.filter((s) => (s.title || '').includes('\u2318 VidRock'));
+    const cyTv = tv.streams.filter((s) => (s.title || '').includes('\u2318 Cyneva'));
     const hdTv = tv.streams.filter((s) => (s.title || '').includes('\u2318 4kHdHub'));
-    console.log(`   Breaking Bad S01E01 -> total=${tv.streams.length} (BingeBang=${bbTv.length}, 4kHdHub=${hdTv.length})`);
-    if (bbAvailable || bbTv.length > 0) {
-      assert.ok(bbTv.length >= 2, `Expected >=2 BingeBang TV master streams, got ${bbTv.length}`);
-      assert.match(bbTv[0].title, /^\u29c9 Breaking Bad \| 2008 \|\n \u23e3 S1E1(?: \u2022 [^\n]+)?\n \u2318 BingeBang \u2317 /);
-      assert.ok(bbTv.some((s) => Array.isArray(s.subtitles) && s.subtitles.length > 1), 'Expected multi-language subtitles on BingeBang');
-    }
+    console.log(`   Breaking Bad S01E01 -> total=${tv.streams.length} (VidRock=${vrTv.length}, Cyneva=${cyTv.length}, 4kHdHub=${hdTv.length})`);
+    assert.ok(vrTv.length >= 2, `Expected >=2 VidRock TV streams, got ${vrTv.length}`);
+    assert.ok(cyTv.length >= 1, `Expected >=1 Cyneva TV streams, got ${cyTv.length}`);
+    assert.match(vrTv[0].title, /^\u29c9 Breaking Bad \| 2008 \|\n \u23e3 S1E1(?: \u2022 [^\n]+)?\n \u2318 VidRock \u2022 /);
+    assert.match(cyTv[0].title, /^\u29c9 Breaking Bad \| 2008 \|\n \u23e3 S1E1(?: \u2022 [^\n]+)?\n \u2318 Cyneva \u2022 /);
     assert.ok(hdTv.length >= 1, `Expected >=1 4kHdHub TV stream, got ${hdTv.length}`);
     assert.match(hdTv[0].title, /^\u29c9 Breaking Bad \| 2008 \|\n \u23e3 S1E1(?: \u2022 [^\n]+)?\n \u2318 4kHdHub \u2317 /);
     assert.equal(hdTv.some((s) => /10\s*gbps|pixel\.hubcloud|gpdl\.hubcloud|testzip\.php/i.test(`${s.name} ${s.title} ${s.url}`)), false, '4kHdHub TV 10Gbps must be excluded!');
-
-    const bbMp4 = bbTv.find((s) => s.title.includes('MP4'));
-    if (bbMp4) {
-      const mp4Res = await fetch(bbMp4.url, { headers: { Range: 'bytes=0-1023' }, signal: AbortSignal.timeout(15000) });
-      const mp4Buf = Buffer.from(await mp4Res.arrayBuffer());
-      console.log(`   BingeBang MP4 Range check: ${mp4Res.status} bytes=${mp4Buf.length}`);
-      assert.ok(mp4Res.status === 200 || mp4Res.status === 206);
-      assert.ok(mp4Buf.length >= 512);
-    }
 
     // Test AnimeSalt: Solo Leveling S1E13 (maps to AS S2E1) + Ben 10 vs Universe (Cartoon movie)
     console.log('6. Live AnimeSalt tests: Solo Leveling S1E13 & Ben 10 vs. the Universe...');

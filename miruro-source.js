@@ -272,9 +272,16 @@ async function fetchWatchPage(animeId, episodeNum, timeoutMs = 4500, slugHint = 
   const slug = slugHint || '-';
   let res = await miruroPool.raceMiruro(`/watch/${encodeURIComponent(animeId)}/${encodeURIComponent(slug)}/__data.json?ep=${ep}`, {
     count: 10,
-    timeoutMs: Math.min(timeoutMs, 4800),
+    timeoutMs: Math.min(timeoutMs, 5200),
     accept: isValidMiruroJson,
   }).catch(() => null);
+  if (!res) {
+    res = await miruroPool.raceMiruro(`/watch/${encodeURIComponent(animeId)}/${encodeURIComponent(slug)}/__data.json?ep=${ep}`, {
+      count: 12,
+      timeoutMs: Math.min(timeoutMs, 4200),
+      accept: isValidMiruroJson,
+    }).catch(() => null);
+  }
   if (!res) return null;
 
   let parsed = parseSvelteNdjson(res.body.toString('utf8'));
@@ -345,10 +352,13 @@ async function resolveWatchForMeta(meta, deadlineMs) {
     }
   }
 
-  const searchBudget = Math.min(3000, Math.max(1500, deadlineMs - Date.now() - 2500));
+  const searchBudget = Math.min(4800, Math.max(2000, deadlineMs - Date.now() - 2200));
   let items = await searchMiruro(queries[0], searchBudget);
+  if ((!items || !items.length) && deadlineMs - Date.now() >= 3200) {
+    items = await searchMiruro(queries[0], Math.min(3600, deadlineMs - Date.now() - 2000));
+  }
   if ((!items || !items.length || !items.some((it) => scoreSearchItem(it, meta) >= 95)) && queries[1]) {
-    const more = await searchMiruro(queries[1], Math.min(2400, Math.max(1200, deadlineMs - Date.now() - 2000)));
+    const more = await searchMiruro(queries[1], Math.min(3200, Math.max(1500, deadlineMs - Date.now() - 2000)));
     if (more && more.length) items = items && items.length ? [...items, ...more] : more;
   }
   if (!items || !items.length) return null;
@@ -757,7 +767,7 @@ async function inspectServerJob(job, meta, publicBaseUrl, timeoutMs) {
   };
 }
 
-async function getMiruroStreams(meta, publicBaseUrl, deadlineMs = Date.now() + 8500) {
+async function getMiruroStreams(meta, publicBaseUrl, deadlineMs = Date.now() + 10200) {
   if (!meta || meta.isAnimation === false) return [];
 
   const watchData = await resolveWatchForMeta(meta, deadlineMs);

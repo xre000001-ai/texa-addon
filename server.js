@@ -4,7 +4,13 @@ const http = require('node:http');
 const { Readable } = require('node:stream');
 const { resolveMetaFast } = require('./tmdb');
 const { get4kHdHubStreams } = require('./4khdhub-source');
-const { getBingeBangStreams, verifyPlayToken, rewriteM3u8 } = require('./bingebang-source');
+const {
+  getVidRockStreams,
+  verifyVrToken,
+  rewriteVrM3u8,
+  VIDROCK_BASE,
+} = require('./vidrock-source');
+const { getCynevaStreams } = require('./cyneva-source');
 const {
   getAnimeSaltStreams,
   fetchAsWithFallback,
@@ -29,9 +35,9 @@ const AS_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHT
 
 const BASE_MANIFEST = {
   id: 'org.stremio.texa',
-  version: '1.1.4',
+  version: '1.2.0',
   name: 'Texa',
-  description: 'Fast Stremio addon combining BingeBang, 4kHdHub (no 10Gbps), AnimeSalt & Miruro (Parallel Anime Servers)',
+  description: 'Fast Stremio addon combining VidRock, Cyneva, 4kHdHub (no 10Gbps), AnimeSalt & Miruro (Parallel Anime Servers)',
   resources: ['stream'],
   types: ['movie', 'series'],
   idPrefixes: ['tt', 'tmdb'],
@@ -61,12 +67,13 @@ function getPublicBaseUrl(req) {
 }
 
 function parseCfg(cfgStr) {
-  const out = { bingebang: true, hub4k: true, animesalt: true, miruro: true };
+  const out = { vidrock: true, cyneva: true, hub4k: true, animesalt: true, miruro: true };
   if (!cfgStr) return out;
   try {
     const obj = JSON.parse(Buffer.from(cfgStr, 'base64url').toString('utf8'));
     if (obj && typeof obj === 'object') {
-      if (obj.bb === 0 || obj.bingebang === false) out.bingebang = false;
+      if (obj.vr === 0 || obj.vidrock === false) out.vidrock = false;
+      if (obj.cy === 0 || obj.cyneva === false) out.cyneva = false;
       if (obj.hd === 0 || obj.hub4k === false) out.hub4k = false;
       if (obj.as === 0 || obj.animesalt === false) out.animesalt = false;
       if (obj.mr === 0 || obj.miruro === false) out.miruro = false;
@@ -108,8 +115,9 @@ function renderConfigureHtml(baseUrl) {
 <body>
 <div class="card">
   <h1>Texa Addon</h1>
-  <p>Streams from <strong>BingeBang</strong> (HLS + multi-quality MP4 + all subtitles), <strong>4kHdHub</strong> (Workers, FSL/R2, ZipDisk, PixelDrain — excluding 10Gbps), <strong>AnimeSalt</strong> &amp; <strong>Miruro</strong> (All servers parallelized, SSub/Sub/Dub HLS + subtitles).</p>
-  <label><input type="checkbox" id="bb" checked /> Enable BingeBang</label>
+  <p>Streams from <strong>VidRock</strong> (AES-GCM HLS + multi-lang VTT), <strong>Cyneva</strong> (4K/1080p HLS + multi-lang VTT), <strong>4kHdHub</strong> (Workers, FSL/R2, ZipDisk, PixelDrain — excluding 10Gbps), <strong>AnimeSalt</strong> &amp; <strong>Miruro</strong>.</p>
+  <label><input type="checkbox" id="vr" checked /> Enable VidRock</label>
+  <label><input type="checkbox" id="cy" checked /> Enable Cyneva</label>
   <label><input type="checkbox" id="hd" checked /> Enable 4kHdHub</label>
   <label><input type="checkbox" id="as" checked /> Enable AnimeSalt</label>
   <label><input type="checkbox" id="mr" checked /> Enable Miruro</label>
@@ -122,12 +130,13 @@ function renderConfigureHtml(baseUrl) {
 <script>
 const base = ${JSON.stringify(baseUrl)};
 function buildUrl() {
-  const bb = document.getElementById('bb').checked;
+  const vr = document.getElementById('vr').checked;
+  const cy = document.getElementById('cy').checked;
   const hd = document.getElementById('hd').checked;
   const as = document.getElementById('as').checked;
   const mr = document.getElementById('mr').checked;
-  if (bb && hd && as && mr) return base + '/manifest.json';
-  const cfg = btoa(JSON.stringify({ bb: bb ? 1 : 0, hd: hd ? 1 : 0, as: as ? 1 : 0, mr: mr ? 1 : 0 })).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');
+  if (vr && cy && hd && as && mr) return base + '/manifest.json';
+  const cfg = btoa(JSON.stringify({ vr: vr ? 1 : 0, cy: cy ? 1 : 0, hd: hd ? 1 : 0, as: as ? 1 : 0, mr: mr ? 1 : 0 })).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');
   return base + '/cfg/' + cfg + '/manifest.json';
 }
 function sync() {
@@ -135,7 +144,8 @@ function sync() {
   document.getElementById('url').textContent = u;
   document.getElementById('install').href = 'stremio://' + u.replace(/^https?:\\/\\//, '');
 }
-document.getElementById('bb').onchange = sync;
+document.getElementById('vr').onchange = sync;
+document.getElementById('cy').onchange = sync;
 document.getElementById('hd').onchange = sync;
 document.getElementById('as').onchange = sync;
 document.getElementById('mr').onchange = sync;
@@ -147,13 +157,26 @@ sync();
 }
 
 const INFLIGHT = new Map();
-const _bbM3u8Cache = new Map();
-const BB_M3U8_CACHE_TTL = 45 * 1000;
+
+async function runSourceWithRetry(fn, srcDeadline) {
+  try {
+    return (await fn()) || [];
+  } catch {
+    if (srcDeadline - Date.now() >= 2400) {
+      try {
+        return (await fn()) || [];
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  }
+}
 
 async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
   const publicBaseUrl = getPublicBaseUrl(req);
-  const effectiveTmo = tmoMs >= 2000 ? tmoMs : 10200;
-  const key = `${publicBaseUrl}|${type}|${rawId}|${cfg.bingebang ? 1 : 0}|${cfg.hub4k ? 1 : 0}|${cfg.animesalt ? 1 : 0}|${cfg.miruro ? 1 : 0}|${effectiveTmo}`;
+  const effectiveTmo = tmoMs >= 2000 ? tmoMs : 10400;
+  const key = `${publicBaseUrl}|${type}|${rawId}|${cfg.vidrock ? 1 : 0}|${cfg.cyneva ? 1 : 0}|${cfg.hub4k ? 1 : 0}|${cfg.animesalt ? 1 : 0}|${cfg.miruro ? 1 : 0}|${effectiveTmo}`;
 
   let work = INFLIGHT.get(key);
   if (!work) {
@@ -164,25 +187,27 @@ async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
       const meta = await Promise.race([metaP, new Promise((r) => setTimeout(() => r(null), metaBudget))]);
       if (!meta) return { streams: [] };
 
-      const srcDeadline = deadline - 450;
-      const asDeadline = deadline - 300;
-      let bbStreams = [];
+      const srcDeadline = deadline - 380;
+      const asDeadline = deadline - 260;
+      let vrStreams = [];
+      let cyStreams = [];
       let hubStreams = [];
       let asStreams = [];
       let mrStreams = [];
       const tasks = [];
-      if (cfg.bingebang) tasks.push(getBingeBangStreams(meta, publicBaseUrl, srcDeadline).then((r) => { bbStreams = r || []; }).catch(() => {}));
-      if (cfg.hub4k) tasks.push(get4kHdHubStreams(meta, srcDeadline).then((r) => { hubStreams = r || []; }).catch(() => {}));
-      if (cfg.animesalt) tasks.push(getAnimeSaltStreams(meta, publicBaseUrl, asDeadline).then((r) => { asStreams = r || []; }).catch(() => {}));
-      if (cfg.miruro) tasks.push(getMiruroStreams(meta, publicBaseUrl, srcDeadline).then((r) => { mrStreams = r || []; }).catch(() => {}));
+      if (cfg.vidrock) tasks.push(runSourceWithRetry(() => getVidRockStreams(meta, publicBaseUrl, srcDeadline), srcDeadline).then((r) => { vrStreams = r; }));
+      if (cfg.cyneva) tasks.push(runSourceWithRetry(() => getCynevaStreams(meta, srcDeadline), srcDeadline).then((r) => { cyStreams = r; }));
+      if (cfg.hub4k) tasks.push(runSourceWithRetry(() => get4kHdHubStreams(meta, srcDeadline), srcDeadline).then((r) => { hubStreams = r; }));
+      if (cfg.animesalt) tasks.push(runSourceWithRetry(() => getAnimeSaltStreams(meta, publicBaseUrl, asDeadline), asDeadline).then((r) => { asStreams = r; }));
+      if (cfg.miruro) tasks.push(runSourceWithRetry(() => getMiruroStreams(meta, publicBaseUrl, srcDeadline), srcDeadline).then((r) => { mrStreams = r; }));
 
-      const outerWait = Math.max(250, deadline - Date.now() - 180);
+      const outerWait = Math.max(250, deadline - Date.now() - 160);
       await Promise.race([Promise.all(tasks), new Promise((r) => setTimeout(r, outerWait))]);
       if (meta.isSeries && !meta.epTitle && meta._enrichP) {
         const remE = Math.min(180, Math.max(0, deadline - Date.now() - 120));
         if (remE > 30) await Promise.race([meta._enrichP, new Promise((r) => setTimeout(r, remE))]);
       }
-      const all = [...bbStreams, ...hubStreams, ...asStreams, ...mrStreams];
+      const all = [...vrStreams, ...cyStreams, ...hubStreams, ...asStreams, ...mrStreams];
       if (meta.isSeries && meta.epTitle) {
         const tag = ` \u23e3 S${meta.season}E${meta.episode}\n`;
         const fullTag = ` \u23e3 S${meta.season}E${meta.episode} \u2022 ${meta.epTitle}\n`;
@@ -202,6 +227,80 @@ async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
 
   const payload = await work;
   return sendJson(res, 200, payload);
+}
+
+async function handleVrPlay(req, res, urlObj) {
+  const t = urlObj.searchParams.get('t');
+  const data = verifyVrToken(t);
+  if (!data || !data.u) {
+    res.writeHead(400, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
+    return res.end('invalid token');
+  }
+  const publicBaseUrl = getPublicBaseUrl(req);
+  const hdrs = {
+    'User-Agent': AS_UA,
+    Referer: `${VIDROCK_BASE}/`,
+    Origin: VIDROCK_BASE,
+  };
+  if (data.k === 'pl') {
+    if (req.method === 'HEAD') {
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'no-store',
+      });
+      return res.end();
+    }
+    try {
+      const up = await fetch(data.u, { headers: hdrs, redirect: 'follow', signal: AbortSignal.timeout(7000) });
+      const txt = up.ok ? await up.text() : '';
+      if (!up.ok || !txt.includes('#EXTM3U')) {
+        res.writeHead(up.status || 502, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
+        return res.end('vidrock playlist error');
+      }
+      const rw = rewriteVrM3u8(txt, up.url || data.u, publicBaseUrl);
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'no-store',
+      });
+      return res.end(rw);
+    } catch (e) {
+      res.writeHead(502, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
+      return res.end(e.message || 'vidrock proxy error');
+    }
+  }
+
+  const ac = new AbortController();
+  const tm = setTimeout(() => ac.abort(), 12000);
+  try {
+    if (req.headers.range) hdrs.Range = req.headers.range;
+    const up = await fetch(data.u, {
+      method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+      headers: hdrs,
+      redirect: 'follow',
+      signal: ac.signal,
+    });
+    clearTimeout(tm);
+    const ct = up.headers.get('content-type') || 'video/mp2t';
+    const outH = {
+      'Content-Type': ct,
+      'Access-Control-Allow-Origin': '*',
+      'Accept-Ranges': up.headers.get('accept-ranges') || 'bytes',
+    };
+    if (up.headers.get('content-range')) outH['Content-Range'] = up.headers.get('content-range');
+    if (up.headers.get('content-length')) outH['Content-Length'] = up.headers.get('content-length');
+    res.writeHead(up.status, outH);
+    if (req.method === 'HEAD' || !up.body) return res.end();
+    const s = Readable.fromWeb(up.body);
+    res.once('close', () => { try { s.destroy(); } catch {} });
+    s.on('error', () => { if (!res.writableEnded) res.end(); });
+    s.pipe(res);
+  } catch (e) {
+    clearTimeout(tm);
+    if (!res.headersSent) res.writeHead(502, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
+    if (!res.writableEnded) res.end(e.message || 'vidrock seg error');
+  }
 }
 
 async function handleBbPlay(req, res, urlObj) {
@@ -490,7 +589,6 @@ async function handleMrPlay(req, res, urlObj) {
 }
 
 function createServer() {
-  pool.refreshPool(false).catch(() => {});
   miruroPool.refreshPool(false).catch(() => {});
   return http.createServer(async (req, res) => {
     if (req.method === 'OPTIONS') {
@@ -533,8 +631,8 @@ function createServer() {
       return sendJson(res, 200, BASE_MANIFEST);
     }
 
-    if (path === '/bb-play' || /^\/bb-play\/[^/]+\.(?:m3u8|mp4|ts)$/i.test(path)) {
-      return handleBbPlay(req, res, urlObj);
+    if (path === '/vr-play' || /^\/vr-play\/[^/]+\.(?:m3u8|ts)$/i.test(path)) {
+      return handleVrPlay(req, res, urlObj);
     }
 
     if (path === '/as-play' || /^\/as-play\/[^/]+\.(?:m3u8|ts)$/i.test(path)) {
@@ -571,11 +669,8 @@ if (require.main === module) {
   const srv = createServer();
   srv.listen(PORT, '0.0.0.0', () => {
     console.log(`Texa addon listening on 0.0.0.0:${PORT}`);
-    pool.startDaemon();
-    pool.refreshPool(false).catch(() => {});
     miruroPool.startDaemon();
     miruroPool.refreshPool(false).catch(() => {});
-    setInterval(() => pool.refreshPool(false).catch(() => {}), 2.5 * 60 * 1000).unref();
     setInterval(() => miruroPool.refreshPool(false).catch(() => {}), 2.5 * 60 * 1000).unref();
   });
 }

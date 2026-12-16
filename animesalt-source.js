@@ -183,7 +183,7 @@ function isBlockedBody(text) {
 }
 
 async function fetchAsWithFallback(url, opts = {}) {
-  const totalTmo = opts.timeoutMs || 3800;
+  const totalTmo = opts.timeoutMs || 5200;
   const hdrs = {
     'User-Agent': UA,
     Accept: 'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
@@ -1114,7 +1114,7 @@ async function speculateWatchPage(meta, timeoutMs = 2400) {
   }));
 }
 
-async function getAnimeSaltStreams(meta, publicBaseUrl, deadlineMs = Date.now() + 9200) {
+async function getAnimeSaltStreams(meta, publicBaseUrl, deadlineMs = Date.now() + 10200) {
   if (!meta || meta.isAnimation === false) return [];
 
   const asCacheKey = `${publicBaseUrl || ''}|${meta.isSeries ? `tv:${meta.season}:${meta.episode}` : 'mv'}|${meta.imdbId || meta.tmdbId || meta.title}`;
@@ -1123,41 +1123,50 @@ async function getAnimeSaltStreams(meta, publicBaseUrl, deadlineMs = Date.now() 
     return asHit.streams;
   }
 
-  const searchFlow = (async () => {
-    const titleUrl = await findTitleUrl(meta, deadlineMs - 1800);
+  const runSearchFlow = async () => {
+    const titleUrl = await findTitleUrl(meta, deadlineMs - 1600);
     if (!titleUrl) return null;
     let watchUrl = titleUrl;
     if (meta.isSeries) {
-      watchUrl = await resolveEpisodeUrl(titleUrl, meta, deadlineMs - 1400);
+      watchUrl = await resolveEpisodeUrl(titleUrl, meta, deadlineMs - 1200);
       if (!watchUrl) return null;
     }
     const leftPage = deadlineMs - Date.now();
     if (leftPage < 700) return null;
     return fetchText(watchUrl, {
       referer: titleUrl,
-      timeoutMs: Math.min(3200, leftPage - 200),
+      timeoutMs: Math.min(3600, leftPage - 200),
     }).catch(() => null);
-  })();
+  };
 
-  const specBudget = Math.min(3000, Math.max(1000, deadlineMs - Date.now() - 1500));
-  const pageHtml = await raceFirstTruthy([
+  const specBudget = Math.min(3400, Math.max(1200, deadlineMs - Date.now() - 1400));
+  let pageHtml = await raceFirstTruthy([
     speculateWatchPage(meta, specBudget),
-    searchFlow,
+    runSearchFlow(),
   ]);
+  if (!pageHtml && deadlineMs - Date.now() >= 2800) {
+    pageHtml = await runSearchFlow().catch(() => null);
+  }
   if (!pageHtml) return [];
 
   const { ravok, megaplay } = extractEmbedUrls(pageHtml);
-  const leftRes = Math.max(1800, deadlineMs - Date.now() - 120);
+  const resolveAll = async () => {
+    const leftRes = Math.max(1800, deadlineMs - Date.now() - 120);
+    const ravokP = ravok.length
+      ? Promise.all(ravok.slice(0, 2).map((u) => resolveRavok(u, meta, publicBaseUrl, leftRes).catch(() => []))).then((g) => g.flat())
+      : Promise.resolve([]);
+    const mpP = megaplay.length
+      ? Promise.all(megaplay.slice(0, 2).map((u) => resolveMegaPlay(u, meta, publicBaseUrl, leftRes).catch(() => []))).then((g) => g.flat())
+      : Promise.resolve([]);
+    const r = await ravokP;
+    if (r.length) return r;
+    return mpP;
+  };
 
-  const ravokP = ravok.length
-    ? Promise.all(ravok.slice(0, 2).map((u) => resolveRavok(u, meta, publicBaseUrl, leftRes).catch(() => []))).then((g) => g.flat())
-    : Promise.resolve([]);
-  const mpP = megaplay.length
-    ? Promise.all(megaplay.slice(0, 2).map((u) => resolveMegaPlay(u, meta, publicBaseUrl, leftRes).catch(() => []))).then((g) => g.flat())
-    : Promise.resolve([]);
-
-  let streams = await ravokP;
-  if (!streams.length) streams = await mpP;
+  let streams = await resolveAll();
+  if (!streams.length && deadlineMs - Date.now() >= 2500) {
+    streams = await resolveAll();
+  }
 
   streams.sort((a, b) => ((b._rank ?? 0) - (a._rank ?? 0)) || ((b._h || 0) - (a._h || 0)));
   if (streams.length) {
