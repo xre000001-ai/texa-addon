@@ -35,7 +35,7 @@ const AS_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHT
 
 const BASE_MANIFEST = {
   id: 'org.stremio.texa',
-  version: '1.2.1',
+  version: require('./package.json').version || '1.3.0',
   name: 'Texa',
   description: 'Fast Stremio addon combining VidRock, Cyneva, 4kHdHub (no 10Gbps), AnimeSalt & Miruro (Parallel Anime Servers)',
   resources: ['stream'],
