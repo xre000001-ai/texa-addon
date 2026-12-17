@@ -183,11 +183,11 @@ async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
     const deadline = Date.now() + effectiveTmo;
     work = (async () => {
       const metaP = resolveMetaFast(type, rawId);
-      const metaBudget = Math.min(2300, Math.max(1200, effectiveTmo - 3500));
+      const metaBudget = Math.min(1800, Math.max(1100, effectiveTmo - 4200));
       const meta = await Promise.race([metaP, new Promise((r) => setTimeout(() => r(null), metaBudget))]);
       if (!meta) return { streams: [] };
 
-      const srcDeadline = deadline - 380;
+      const srcDeadline = deadline - 220;
       const asDeadline = deadline - 260;
       let vrStreams = [];
       let cyStreams = [];
@@ -201,7 +201,7 @@ async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
       if (cfg.animesalt) tasks.push(runSourceWithRetry(() => getAnimeSaltStreams(meta, publicBaseUrl, asDeadline), asDeadline).then((r) => { asStreams = r; }));
       if (cfg.miruro) tasks.push(runSourceWithRetry(() => getMiruroStreams(meta, publicBaseUrl, srcDeadline), srcDeadline).then((r) => { mrStreams = r; }));
 
-      const outerWait = Math.max(250, deadline - Date.now() - 160);
+      const outerWait = Math.max(250, deadline - Date.now() - 110);
       await Promise.race([Promise.all(tasks), new Promise((r) => setTimeout(r, outerWait))]);
       if (meta.isSeries && !meta.epTitle && meta._enrichP) {
         const remE = Math.min(180, Math.max(0, deadline - Date.now() - 120));
@@ -252,13 +252,28 @@ async function handleVrPlay(req, res, urlObj) {
       return res.end();
     }
     try {
-      const up = await fetch(data.u, { headers: hdrs, redirect: 'follow', signal: AbortSignal.timeout(7000) });
-      const txt = up.ok ? await up.text() : '';
-      if (!up.ok || !txt.includes('#EXTM3U')) {
+      let up = await fetch(data.u, { headers: hdrs, redirect: 'follow', signal: AbortSignal.timeout(6500) }).catch(() => null);
+      let txt = (up && up.ok) ? await up.text() : '';
+      let finalPlUrl = (up && up.url) || data.u;
+      let usedPx = data.px || '';
+      if (!txt.includes('#EXTM3U')) {
+        const pxList = [data.px, ...miruroPool.getFastNodes(3)].filter((x, i, a) => x && x !== 'direct' && a.indexOf(x) === i);
+        for (const px of pxList) {
+          const pr = await miruroPool.fetchViaProxy(px, data.u, { timeoutMs: 5000, headers: hdrs }).catch(() => null);
+          const pt = pr && pr.body ? pr.body.toString('utf8') : '';
+          if (pr && pr.status >= 200 && pr.status < 400 && pt.includes('#EXTM3U')) {
+            txt = pt;
+            finalPlUrl = pr.finalUrl || data.u;
+            usedPx = px;
+            break;
+          }
+        }
+      }
+      if (!txt.includes('#EXTM3U')) {
         res.writeHead(up.status || 502, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
         return res.end('vidrock playlist error');
       }
-      const rw = rewriteVrM3u8(txt, up.url || data.u, publicBaseUrl);
+      const rw = rewriteVrM3u8(txt, finalPlUrl, publicBaseUrl, usedPx);
       res.writeHead(200, {
         'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
         'Access-Control-Allow-Origin': '*',
@@ -280,8 +295,27 @@ async function handleVrPlay(req, res, urlObj) {
       headers: hdrs,
       redirect: 'follow',
       signal: ac.signal,
-    });
+    }).catch(() => null);
     clearTimeout(tm);
+    if ((!up || !up.ok) && (data.px || miruroPool.getFastNodes(2).length)) {
+      const pxList = [data.px, ...miruroPool.getFastNodes(2)].filter((x, i, a) => x && x !== 'direct' && a.indexOf(x) === i);
+      for (const px of pxList) {
+        const pr = await miruroPool.fetchViaProxy(px, data.u, {
+          method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+          headers: hdrs,
+          timeoutMs: 8000,
+        }).catch(() => null);
+        if (pr && pr.status >= 200 && pr.status < 400) {
+          const ctP = (pr.headers && pr.headers['content-type']) || 'video/mp2t';
+          const outP = { 'Content-Type': ctP, 'Access-Control-Allow-Origin': '*' };
+          if (pr.headers && pr.headers['content-range']) outP['Content-Range'] = pr.headers['content-range'];
+          if (pr.body && req.method !== 'HEAD') outP['Content-Length'] = pr.body.length;
+          res.writeHead(pr.status, outP);
+          return res.end(req.method === 'HEAD' ? undefined : pr.body);
+        }
+      }
+    }
+    if (!up) throw new Error('vidrock seg fetch failed');
     const ct = up.headers.get('content-type') || 'video/mp2t';
     const outH = {
       'Content-Type': ct,

@@ -202,7 +202,7 @@ async function searchMiruro(query, timeoutMs = 4200) {
 
   const path = `/search/__data.json?q=${encodeURIComponent(query)}`;
   const res = await miruroPool.raceMiruro(path, {
-    count: 10,
+    count: 6,
     timeoutMs,
     accept: isValidMiruroJson,
   }).catch(() => null);
@@ -352,7 +352,7 @@ async function resolveWatchForMeta(meta, deadlineMs) {
     }
   }
 
-  const searchBudget = Math.min(4800, Math.max(2000, deadlineMs - Date.now() - 2200));
+  const searchBudget = Math.min(3600, Math.max(1800, deadlineMs - Date.now() - 3200));
   let items = await searchMiruro(queries[0], searchBudget);
   if ((!items || !items.length) && deadlineMs - Date.now() >= 3200) {
     items = await searchMiruro(queries[0], Math.min(3600, deadlineMs - Date.now() - 2000));

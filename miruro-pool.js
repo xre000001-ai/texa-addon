@@ -15,7 +15,7 @@ const VERIFIED_FILE = process.env.MIRURO_POOL_FILE || path.join(__dirname, 'miru
 const DAEMON_PID_FILE = path.join(__dirname, '.miruro_daemon.pid');
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
 
-const MIRURO_HOSTS = ['miruro.tv', 'miruro.to', 'miruro.bz'];
+const MIRURO_HOSTS = ['miruro.bz', 'miruro.to', 'miruro.tv'];
 
 const SEED_PROXIES = [
   'http://103.237.102.191:11111',
@@ -125,8 +125,8 @@ function recordFailure(px, cooldownMs = 90000) {
     _nodes.delete(px);
     return;
   }
-  if (n.streakFail >= 2 || cooldownMs >= 120000) {
-    n.banUntil = Date.now() + cooldownMs;
+  if (n.streakFail >= 3) {
+    n.banUntil = Date.now() + Math.min(cooldownMs, 45 * 1000);
   }
 }
 
@@ -475,8 +475,9 @@ function raceWave(candidates, buildPathOrUrl, opts, startMirror, waveTimeoutMs) 
           }
           return;
         }
-        const isCf = res && (res.status === 403 || res.status === 429);
-        recordFailure(px, isCf ? 5 * 60 * 1000 : 90 * 1000);
+        if (!settled) {
+          recordFailure(px, 25 * 1000);
+        }
         lastErr = new Error(`http-${res ? res.status : 0}`);
       }).catch((err) => {
         if (!settled && err && err.message !== 'aborted') {
@@ -497,13 +498,14 @@ function raceWave(candidates, buildPathOrUrl, opts, startMirror, waveTimeoutMs) 
 
 async function raceMiruro(buildPathOrUrl, opts = {}) {
   mergeVerifiedFile();
-  const count = opts.count || 6;
+  const count = Math.min(opts.count || 6, 7);
+  if (getFastNodes(40).length < 16) refreshPool(false).catch(() => {});
   const timeoutMs = opts.timeoutMs || 4400;
   const wave1 = selectRaceNodes(count);
   if (!wave1.length) throw new Error('miruro-pool-empty');
 
   const deadline = Date.now() + timeoutMs;
-  const startMirror = (_rrMirror++) % MIRURO_HOSTS.length;
+  const startMirror = 0;
   const w1Timeout = timeoutMs >= 2600 ? Math.min(3800, Math.floor(timeoutMs * 0.8)) : timeoutMs;
 
   try {

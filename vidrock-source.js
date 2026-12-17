@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const miruroPool = (() => { try { return require('./miruro-pool'); } catch (_) { return null; } })();
 
 const VIDROCK_BASE = (process.env.VIDROCK_BASE || 'https://vidrock.net').replace(/\/+$/, '');
 const SUB_BASE = (process.env.VIDROCK_SUB_BASE || 'https://sub.vdrk.site').replace(/\/+$/, '');
@@ -76,29 +77,55 @@ function verifyVrToken(token) {
   }
 }
 
-async function fetchJsonWithRetry(url, headers, timeoutMs) {
+async function fetchTextWithPoolFallback(url, headers, timeoutMs) {
   const t0 = Date.now();
-  const budget = Math.max(2500, Number(timeoutMs) || 8000);
-  const attempt = async (ms) => {
+  const budget = Math.max(2500, Number(timeoutMs) || 8500);
+  const fullHdrs = {
+    'User-Agent': UA,
+    Accept: 'application/json, text/plain, */*',
+    ...headers,
+  };
+  const attemptDirect = async (ms) => {
     const res = await fetch(url, {
-      headers: {
-        'User-Agent': UA,
-        Accept: 'application/json, text/plain, */*',
-        ...headers,
-      },
+      headers: fullHdrs,
       redirect: 'follow',
       signal: AbortSignal.timeout(Math.max(1800, ms)),
     });
     if (!res.ok) throw new Error(`vr-http-${res.status}`);
-    return res.json();
+    const txt = await res.text();
+    return { text: txt, finalUrl: res.url || url, px: '' };
   };
   try {
-    return await attempt(Math.min(budget, 4800));
+    return await attemptDirect(Math.min(budget, 4200));
   } catch (err) {
+    if (miruroPool && typeof miruroPool.getFastNodes === 'function' && typeof miruroPool.fetchViaProxy === 'function') {
+      const nodes = miruroPool.getFastNodes(4);
+      const rem = budget - (Date.now() - t0);
+      if (nodes.length && rem >= 1400) {
+        try {
+          return await Promise.any(nodes.map(async (px) => {
+            const pt0 = Date.now();
+            const r = await miruroPool.fetchViaProxy(px, url, { timeoutMs: Math.min(rem, 3600), headers: fullHdrs });
+            const txt = r && r.body ? r.body.toString('utf8') : '';
+            if (!r || r.status < 200 || r.status >= 400 || !txt) {
+              /* keep miruroPool pristine for miruro.to */
+              throw new Error('vr-px-fail');
+            }
+            try { miruroPool.recordSuccess(px, Date.now() - pt0); } catch {}
+            return { text: txt, finalUrl: r.finalUrl || url, px };
+          }));
+        } catch {}
+      }
+    }
     const rem = budget - (Date.now() - t0);
-    if (rem >= 2000) return await attempt(rem);
+    if (rem >= 1800) return await attemptDirect(rem);
     throw err;
   }
+}
+
+async function fetchJsonWithRetry(url, headers, timeoutMs) {
+  const r = await fetchTextWithPoolFallback(url, headers, timeoutMs);
+  return JSON.parse(r.text);
 }
 
 function inferQualityFromUrl(u, m3uText = '') {
@@ -125,7 +152,7 @@ function inferQualityFromUrl(u, m3uText = '') {
   return { variants: [], q: um ? Number(um[1]) : 0 };
 }
 
-function rewriteVrM3u8(text, baseUrl, publicBaseUrl) {
+function rewriteVrM3u8(text, baseUrl, publicBaseUrl, px = '') {
   const lines = String(text || '').split(/\r?\n/);
   const base = String(publicBaseUrl || '').replace(/\/+$/, '');
   return lines.map((raw) => {
@@ -136,7 +163,7 @@ function rewriteVrM3u8(text, baseUrl, publicBaseUrl) {
         let abs = uri;
         try { abs = new URL(uri, baseUrl).href; } catch {}
         const isPl = /\.m3u8(?:$|[?#])/i.test(abs);
-        const tok = signVrToken({ u: abs, k: isPl ? 'pl' : 'seg' });
+        const tok = signVrToken({ u: abs, k: isPl ? 'pl' : 'seg', ...(px ? { px } : {}) });
         return `URI="${base}/vr-play/${isPl ? 'pl.m3u8' : 'seg.ts'}?t=${encodeURIComponent(tok)}"`;
       });
     }
@@ -144,7 +171,7 @@ function rewriteVrM3u8(text, baseUrl, publicBaseUrl) {
     try { abs = new URL(l, baseUrl).href; } catch {}
     const isMediaPl = text.includes('#EXTINF:');
     const isPl = !isMediaPl || /\.m3u8(?:$|[?#])/i.test(abs);
-    const tok = signVrToken({ u: abs, k: isPl ? 'pl' : 'seg' });
+    const tok = signVrToken({ u: abs, k: isPl ? 'pl' : 'seg', ...(px ? { px } : {}) });
     return `${base}/vr-play/${isPl ? 'pl.m3u8' : 'seg.ts'}?t=${encodeURIComponent(tok)}`;
   }).filter(Boolean).join('\n') + '\n';
 }
@@ -192,21 +219,46 @@ async function getVidRockStreams(meta, publicBaseUrl, deadlineMs) {
   }
   if (!entries.length) return [];
 
-  const probed = await Promise.all(entries.slice(0, 10).map(async ({ srv, url }) => {
+  const probed = await Promise.all(entries.map(async ({ srv, url }) => {
     if (rem() < 900) return null;
     try {
-      const [refRes, directRes] = await Promise.all([
-        fetch(url, { headers: { 'User-Agent': UA, ...hdrs }, signal: AbortSignal.timeout(Math.min(3200, rem())) }).catch(() => null),
-        fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(Math.min(2600, rem())) }).catch(() => null),
-      ]);
-      if (!refRes || !refRes.ok) return null;
-      const body = await refRes.text();
+      let body = '';
+      let pxUsed = '';
+      let finalUrl = url;
+      const directR = await fetch(url, {
+        headers: { 'User-Agent': UA, ...hdrs },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(Math.min(3400, rem())),
+      }).catch(() => null);
+      if (directR && directR.ok) {
+        body = await directR.text();
+        finalUrl = directR.url || url;
+      }
+      if (!body.includes('#EXTM3U') && miruroPool && typeof miruroPool.getFastNodes === 'function' && typeof miruroPool.fetchViaProxy === 'function' && rem() >= 1500) {
+        const nodes = miruroPool.getFastNodes(3);
+        if (nodes.length) {
+          const pxHit = await Promise.any(nodes.map(async (px) => {
+            const pt0 = Date.now();
+            const r = await miruroPool.fetchViaProxy(px, url, { timeoutMs: Math.min(3000, rem()), headers: { 'User-Agent': UA, ...hdrs } });
+            const t = r && r.body ? r.body.toString('utf8') : '';
+            if (!r || r.status < 200 || r.status >= 400 || !t.includes('#EXTM3U')) {
+              /* keep miruroPool pristine for miruro.to */
+              throw new Error('vr-m3u-px');
+            }
+            try { miruroPool.recordSuccess(px, Date.now() - pt0); } catch {}
+            return { body: t, px, finalUrl: r.finalUrl || url };
+          })).catch(() => null);
+          if (pxHit) {
+            body = pxHit.body;
+            pxUsed = pxHit.px;
+            finalUrl = pxHit.finalUrl;
+          }
+        }
+      }
       if (!body.includes('#EXTM3U')) return null;
-      // Signed VidRock CDNs (hscow/planetaryodyssey/ngcloud) are IP-bound or Referer-gated;
-      // always serve via /vr-play/ proxy so every client IP plays cleanly with zero 403s.
       const needProxy = true;
-      const { variants, q } = inferQualityFromUrl(url, body);
-      return { srv, url, body, needProxy, variants, q };
+      const { variants, q } = inferQualityFromUrl(finalUrl, body);
+      return { srv, url: finalUrl, body, needProxy, px: pxUsed, variants, q };
     } catch {
       return null;
     }
@@ -224,14 +276,15 @@ async function getVidRockStreams(meta, publicBaseUrl, deadlineMs) {
   const base = String(publicBaseUrl || '').replace(/\/+$/, '');
   for (const p of probed) {
     if (!p) continue;
+    const hi = p.variants.filter((v) => !v.q || v.q >= 720);
     const list = p.variants.length
-      ? p.variants.filter((v) => !v.q || v.q >= 720)
-      : ((!p.q || p.q >= 720) ? [{ q: p.q, url: p.url }] : []);
+      ? (hi.length ? hi : p.variants.filter((v) => v.q >= 480))
+      : ((!p.q || p.q >= 480) ? [{ q: p.q, url: p.url }] : []);
 
     for (const item of list.slice(0, 2)) {
-      const qBadge = item.q >= 720 ? String(item.q) : 'Auto';
+      const qBadge = item.q >= 480 ? String(item.q) : 'Auto';
       const playUrl = (p.needProxy && base)
-        ? `${base}/vr-play/master.m3u8?t=${encodeURIComponent(signVrToken({ u: item.url, k: 'pl' }))}`
+        ? `${base}/vr-play/master.m3u8?t=${encodeURIComponent(signVrToken({ u: item.url, k: 'pl', ...(p.px ? { px: p.px } : {}) }))}`
         : item.url;
       const title = buildVrTitle(meta, p.srv, 'HLS');
       const card = {
@@ -243,7 +296,7 @@ async function getVidRockStreams(meta, publicBaseUrl, deadlineMs) {
         _txSrc: 'vr',
         _srv: p.srv,
         _lang: meta.originalLanguage || '',
-        quality: item.q >= 720 ? String(item.q) : '',
+        quality: item.q >= 480 ? String(item.q) : '',
         behaviorHints: {
           notWebReady: false,
           bingeGroup: `vr|${p.srv.toLowerCase()}|${qBadge}`,

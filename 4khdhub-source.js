@@ -57,7 +57,7 @@ async function raceProxiesForHtml(nodes, url, referer, timeoutMs) {
       const html = r && r.body ? r.body.toString('utf8') : '';
       const cfBlocked = /Attention Required!\s*\|\s*Cloudflare|<title>Just a moment\.\.\.<\/title>|cf-browser-verification/i.test(html.slice(0, 800));
       if (!r || r.status < 200 || r.status >= 400 || html.length <= 80 || cfBlocked) {
-        try { miruroPool.recordFailure(px); } catch {}
+        /* keep miruroPool pristine for miruro.to */
         throw new Error(`px-${r ? r.status : 0}`);
       }
       try { miruroPool.recordSuccess(px, Date.now() - t0); } catch {}
@@ -87,11 +87,12 @@ async function fetchPageHedged(url, referer = `${BASE_URLS[0]}/`, timeoutMs = 10
     return nodes.length ? raceProxiesForHtml(nodes, url, referer, timeoutMs) : null;
   }
 
-  const hedgeDelay = Math.min(1150, Math.floor(timeoutMs * 0.35));
+  const hedgeDelay = Math.min(2400, Math.floor(timeoutMs * 0.65));
   const tStart = Date.now();
   return new Promise((resolve) => {
     let settled = false;
     let proxyStarted = false;
+    let proxiesDone = false;
     let directDone = false;
     let hedgeTimer = null;
 
@@ -107,11 +108,13 @@ async function fetchPageHedged(url, referer = `${BASE_URLS[0]}/`, timeoutMs = 10
       proxyStarted = true;
       if (hedgeTimer) { clearTimeout(hedgeTimer); hedgeTimer = null; }
       const rem = timeoutMs - (Date.now() - tStart);
-      if (rem < 500) {
+      if (rem < 400) {
+        proxiesDone = true;
         if (directDone) finish(null);
         return;
       }
       raceProxiesForHtml(nodes, url, referer, rem).then((res) => {
+        proxiesDone = true;
         if (res) finish(res);
         else if (directDone) finish(null);
       });
@@ -134,10 +137,12 @@ async function fetchPageHedged(url, referer = `${BASE_URLS[0]}/`, timeoutMs = 10
         return finish({ html, url: res.url || url });
       }
       directDone = true;
-      launchProxies();
+      if (proxiesDone) finish(null);
+      else launchProxies();
     }).catch(() => {
       directDone = true;
-      launchProxies();
+      if (proxiesDone) finish(null);
+      else launchProxies();
     });
   });
 }
@@ -289,7 +294,7 @@ function pickBestCard(html, meta, baseUrl) {
   const cards = parseCards(html, baseUrl);
   let best = null;
   for (const card of cards) {
-    if (meta.isSeries && !/series/i.test(card.format)) continue;
+    if (meta.isSeries && card.format && !/(?:series|tv|show|anime)/i.test(card.format)) continue;
     if (!meta.isSeries && !/movies?/i.test(card.format)) continue;
     let tScore = 0;
     for (const candidateName of (meta.names || [meta.title])) {
@@ -794,7 +799,7 @@ async function unwrapT3Url(t3Url, referer) {
 }
 
 async function resolveHubCloud(cloudUrl, referer, res, size, runtime, meta = null) {
-  const first = await fetchPageWithUrl(cloudUrl, referer, 1900);
+  const first = await fetchPageWithUrl(cloudUrl, referer, 2600);
   if (!first || !first.html) return [];
   const redM = /var\s+url\s*=\s*['"]([^'"]+)['"]/.exec(first.html) ||
     /id=["']download["'][^>]*href=["']([^"']+)["']/i.exec(first.html) ||
@@ -1005,9 +1010,17 @@ async function probeRange(url, headers, timeoutMs = 2400) {
   const ttfbMs = Date.now() - t0;
   const ct = (res.headers.get('content-type') || '').toLowerCase();
   if (res.status !== 200 && res.status !== 206) {
-    try { if (res.body && res.body.cancel) await res.body.cancel(); } catch { /* ignore */ }
+    let quotaDead = false;
+    if (res.status === 403 && isWorkersUrl(url)) {
+      try {
+        const errTxt = await res.text();
+        if (/quota|not found|expired/i.test(errTxt)) quotaDead = true;
+      } catch { /* ignore */ }
+    } else {
+      try { if (res.body && res.body.cancel) await res.body.cancel(); } catch { /* ignore */ }
+    }
     recordHostPerf(url, false, ttfbMs, 0);
-    return { ok: false, status: res.status, badBody: false, ttfbMs, kbps: 0 };
+    return { ok: false, status: res.status, badBody: false, quotaDead, ttfbMs, kbps: 0 };
   }
   if (/text\/|html|json|xml|zip|rar|7z|x-tar|gzip|bittorrent/i.test(ct)) {
     try { if (res.body && res.body.cancel) await res.body.cancel(); } catch { /* ignore */ }
@@ -1064,7 +1077,21 @@ async function verifyPlayableStream(entry, timeoutMs = 1800) {
       return true;
     }
     if (workers && (r1.status === 403 || r1.status === 429 || r1.status >= 500)) {
-      await new Promise((r) => setTimeout(r, 250));
+      let originRef = 'https://gamerxyt.com/';
+      try { if (referer) originRef = new URL(referer).origin + '/'; } catch {}
+      const rOriginRef = await probeWithHeaders(stream.url, { Referer: originRef }, Math.min(timeoutMs, 1800));
+      if (rOriginRef.ok) {
+        if (entry && typeof entry === 'object') { entry._ttfbMs = rOriginRef.ttfbMs || 0; entry._kbps = rOriginRef.kbps || 0; }
+        if (stream.behaviorHints) {
+          stream.behaviorHints.notWebReady = true;
+          if (!stream.behaviorHints.proxyHeaders) stream.behaviorHints.proxyHeaders = { request: { 'User-Agent': PLAY_UA } };
+          if (!stream.behaviorHints.proxyHeaders.request) stream.behaviorHints.proxyHeaders.request = { 'User-Agent': PLAY_UA };
+          stream.behaviorHints.proxyHeaders.request.Referer = originRef;
+        }
+        return true;
+      }
+      if (rOriginRef.quotaDead || r1.quotaDead) return false;
+      await new Promise((r) => setTimeout(r, 350));
       const r1Retry = await probeWithHeaders(stream.url, {}, Math.min(timeoutMs, 1600));
       if (r1Retry.ok) {
         if (entry && typeof entry === 'object') { entry._ttfbMs = r1Retry.ttfbMs || 0; entry._kbps = r1Retry.kbps || 0; }
@@ -1110,12 +1137,12 @@ async function get4kHdHubStreams(meta, deadlineMs = Date.now() + 7200) {
   for (const baseUrl of BASE_URLS) {
     const leftFind = deadlineMs - Date.now();
     if (leftFind < 900) break;
-    const findDeadline = Math.min(deadlineMs - 2400, Date.now() + 2800);
+    const findDeadline = Math.min(deadlineMs - 2200, Date.now() + 3800);
     const pageUrl = await findPageUrl(meta, baseUrl, Math.max(Date.now() + 900, findDeadline));
     if (!pageUrl) continue;
     const leftHtml = deadlineMs - Date.now();
     if (leftHtml < 800) break;
-    const html = await fetchPageHtmlCached(pageUrl, `${baseUrl}/`, Math.min(2200, leftHtml - 500));
+    const html = await fetchPageHtmlCached(pageUrl, `${baseUrl}/`, Math.min(3200, leftHtml - 500));
     if (!html) continue;
 
     const items = extractDownloadItems(html, meta, pageUrl);
@@ -1162,7 +1189,7 @@ async function get4kHdHubStreams(meta, deadlineMs = Date.now() + 7200) {
         toVerify.push(entry);
       }
       if (!toVerify.length) return [];
-      const vMs = Math.max(1200, Math.min(2400, softDeadline - Date.now() - 80));
+      const vMs = Math.max(1400, Math.min(2800, softDeadline - Date.now() - 80));
       const passed = [];
       await Promise.all(toVerify.map(async (entry) => {
         const ok = await verifyPlayableStream(entry, vMs).catch(() => false);
@@ -1174,7 +1201,7 @@ async function get4kHdHubStreams(meta, deadlineMs = Date.now() + 7200) {
       return passed;
     };
 
-    const pickedItems = items.slice(0, 14);
+    const pickedItems = items.slice(0, 8);
     const remWait = Math.max(300, softDeadline - Date.now());
     await new Promise((resolve) => {
       let settled = false;
