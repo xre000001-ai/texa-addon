@@ -175,7 +175,7 @@ async function runSourceWithRetry(fn, srcDeadline) {
 
 async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
   const publicBaseUrl = getPublicBaseUrl(req);
-  const effectiveTmo = tmoMs >= 2000 ? tmoMs : 10400;
+  const effectiveTmo = tmoMs >= 2000 ? tmoMs : 10800;
   const key = `${publicBaseUrl}|${type}|${rawId}|${cfg.vidrock ? 1 : 0}|${cfg.cyneva ? 1 : 0}|${cfg.hub4k ? 1 : 0}|${cfg.animesalt ? 1 : 0}|${cfg.miruro ? 1 : 0}|${effectiveTmo}`;
 
   let work = INFLIGHT.get(key);

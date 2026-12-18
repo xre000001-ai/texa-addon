@@ -151,6 +151,10 @@ async function runUnitTests() {
     assert.equal(await verifyPlayableStream({ server: 'ZipDisk', mb: 5000, stream: { url: 'https://ddl.workers.dev/zip-disguised', behaviorHints: { proxyHeaders: { request: {} } } } }), false);
     assert.equal(await verifyPlayableStream({ server: 'CF-Workers', mb: 5000, stream: { url: 'https://good.workers.dev/a.mkv', behaviorHints: { proxyHeaders: { request: {} } } } }), true);
 
+    // Genre-labeled movie cards (e.g. "Adventure") must match, while explicit "Series" cards must not
+    const genreMovieHtml = `<a class="movie-card" href="/inception-movie-509/"><span class="movie-card-title">Inception</span><span class="movie-card-format">Adventure</span><span class="movie-card-meta">2010</span></a><a class="movie-card" href="/inception-series-1/"><span class="movie-card-title">Inception</span><span class="movie-card-format">Series</span><span class="movie-card-meta">2010</span></a>`;
+    assert.equal(pickBestCard(genreMovieHtml, { title: 'Inception', year: 2010, isSeries: false }, 'https://4khdhub.one'), 'https://4khdhub.one/inception-movie-509/');
+
     // PixelDrain .dev -> .com fallback & Referer fallback sets notWebReady: true
     global.fetch = async (url, opts) => {
       const ref = (opts && opts.headers && opts.headers.Referer) || '';

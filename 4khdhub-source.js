@@ -295,7 +295,9 @@ function pickBestCard(html, meta, baseUrl) {
   let best = null;
   for (const card of cards) {
     if (meta.isSeries && card.format && !/(?:series|tv|show|anime)/i.test(card.format)) continue;
-    if (!meta.isSeries && !/movies?/i.test(card.format)) continue;
+    // 4khdhub.one now uses genre labels (e.g. "Adventure", "Action") in .movie-card-format for movies;
+    // reject only explicit series/TV cards instead of requiring literal "Movie".
+    if (!meta.isSeries && card.format && /\b(?:series|tv\s*show|web\s*series|season)\b/i.test(card.format)) continue;
     let tScore = 0;
     for (const candidateName of (meta.names || [meta.title])) {
       tScore = Math.max(tScore, titleScore(candidateName, card.title));
@@ -304,9 +306,11 @@ function pickBestCard(html, meta, baseUrl) {
     if (tScore < 0.45) continue;
     const ym = /\b(19|20)\d{2}\b/.exec(card.meta);
     const cardYear = ym ? Number(ym[0]) : null;
+    const wantYear = meta.year ? Number(meta.year) : 0;
     let score = tScore;
-    if (meta.year && cardYear === meta.year) score += 0.35;
-    else if (meta.year && cardYear && Math.abs(cardYear - meta.year) > 1) score -= 0.5;
+    if (!meta.isSeries && (/movies?/i.test(card.format) || /-movie-/i.test(card.href))) score += 0.1;
+    if (wantYear && cardYear === wantYear) score += 0.35;
+    else if (wantYear && cardYear && Math.abs(cardYear - wantYear) > 1) score -= 0.5;
     if (meta.isSeries && meta.season) {
       const sMatch = matchesSeasonText(`${card.title} ${card.meta}`, meta.season);
       if (sMatch === true) score += 0.4;
@@ -396,7 +400,7 @@ async function findPageUrl(meta, baseUrl, deadlineMs = Date.now() + 5000) {
   const batch = uniqQueries.slice(0, 2);
   const left = deadlineMs - Date.now();
   if (left >= 600 && batch.length) {
-    const tmo = Math.min(2400, left);
+    const tmo = Math.min(3400, left);
     const url = await raceFirstTruthy(batch.map((q) => searchOne(q, tmo)));
     if (url) {
       _pageCache.set(cKey, { url, at: Date.now() });
@@ -799,7 +803,7 @@ async function unwrapT3Url(t3Url, referer) {
 }
 
 async function resolveHubCloud(cloudUrl, referer, res, size, runtime, meta = null) {
-  const first = await fetchPageWithUrl(cloudUrl, referer, 2600);
+  const first = await fetchPageWithUrl(cloudUrl, referer, 3400);
   if (!first || !first.html) return [];
   const redM = /var\s+url\s*=\s*['"]([^'"]+)['"]/.exec(first.html) ||
     /id=["']download["'][^>]*href=["']([^"']+)["']/i.exec(first.html) ||
@@ -808,10 +812,10 @@ async function resolveHubCloud(cloudUrl, referer, res, size, runtime, meta = nul
   let finalPage = first;
   if (redM && redM[1]) {
     const nextUrl = absUrl(redM[1], first.url);
-    let second = await fetchPageWithUrl(nextUrl, first.url, 1700);
+    let second = await fetchPageWithUrl(nextUrl, first.url, 2600);
     if (!second || !second.html) {
-      await new Promise((r) => setTimeout(r, 80));
-      second = await fetchPageWithUrl(nextUrl, first.url, 1400);
+      await new Promise((r) => setTimeout(r, 100));
+      second = await fetchPageWithUrl(nextUrl, first.url, 2000);
     }
     if (second && second.html) finalPage = second;
   }
@@ -1071,6 +1075,36 @@ async function verifyPlayableStream(entry, timeoutMs = 1800) {
   };
 
   try {
+    if (workers && referer) {
+      let originRef = 'https://gamerxyt.com/';
+      try { originRef = new URL(referer).origin + '/'; } catch {}
+      const rFullRef = await probeWithHeaders(stream.url, { Referer: referer }, Math.min(timeoutMs, 2000));
+      if (rFullRef.ok) {
+        if (entry && typeof entry === 'object') { entry._ttfbMs = rFullRef.ttfbMs || 0; entry._kbps = rFullRef.kbps || 0; }
+        if (stream.behaviorHints) {
+          stream.behaviorHints.notWebReady = true;
+          if (!stream.behaviorHints.proxyHeaders) stream.behaviorHints.proxyHeaders = { request: { 'User-Agent': PLAY_UA } };
+          if (!stream.behaviorHints.proxyHeaders.request) stream.behaviorHints.proxyHeaders.request = { 'User-Agent': PLAY_UA };
+          stream.behaviorHints.proxyHeaders.request.Referer = referer;
+        }
+        return true;
+      }
+      if (rFullRef.quotaDead) return false;
+      if (originRef !== referer) {
+        const rOrig = await probeWithHeaders(stream.url, { Referer: originRef }, Math.min(timeoutMs, 1600));
+        if (rOrig.ok) {
+          if (entry && typeof entry === 'object') { entry._ttfbMs = rOrig.ttfbMs || 0; entry._kbps = rOrig.kbps || 0; }
+          if (stream.behaviorHints) {
+            stream.behaviorHints.notWebReady = true;
+            if (!stream.behaviorHints.proxyHeaders) stream.behaviorHints.proxyHeaders = { request: { 'User-Agent': PLAY_UA } };
+            if (!stream.behaviorHints.proxyHeaders.request) stream.behaviorHints.proxyHeaders.request = { 'User-Agent': PLAY_UA };
+            stream.behaviorHints.proxyHeaders.request.Referer = originRef;
+          }
+          return true;
+        }
+        if (rOrig.quotaDead) return false;
+      }
+    }
     const r1 = await probeWithHeaders(stream.url, {});
     if (r1.ok) {
       if (entry && typeof entry === 'object') { entry._ttfbMs = r1.ttfbMs || 0; entry._kbps = r1.kbps || 0; }
@@ -1095,6 +1129,10 @@ async function verifyPlayableStream(entry, timeoutMs = 1800) {
       const r1Retry = await probeWithHeaders(stream.url, {}, Math.min(timeoutMs, 1600));
       if (r1Retry.ok) {
         if (entry && typeof entry === 'object') { entry._ttfbMs = r1Retry.ttfbMs || 0; entry._kbps = r1Retry.kbps || 0; }
+        return true;
+      }
+      // BeamUp datacenter IP 429 on workers.dev while not quotaDead -> keep user-playable stream
+      if ((r1.status === 429 || r1Retry.status === 429) && !r1.quotaDead && !r1Retry.quotaDead) {
         return true;
       }
     }
@@ -1192,7 +1230,11 @@ async function get4kHdHubStreams(meta, deadlineMs = Date.now() + 7200) {
       const vMs = Math.max(1400, Math.min(2800, softDeadline - Date.now() - 80));
       const passed = [];
       await Promise.all(toVerify.map(async (entry) => {
-        const ok = await verifyPlayableStream(entry, vMs).catch(() => false);
+        let ok = await verifyPlayableStream(entry, vMs).catch(() => false);
+        if (!ok && softDeadline - Date.now() >= 1200) {
+          await new Promise((r) => setTimeout(r, 200));
+          ok = await verifyPlayableStream(entry, Math.min(vMs, Math.max(800, softDeadline - Date.now() - 80))).catch(() => false);
+        }
         if (ok) {
           liveEntries.push(entry);
           passed.push(entry);

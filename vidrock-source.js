@@ -225,22 +225,25 @@ async function getVidRockStreams(meta, publicBaseUrl, deadlineMs) {
       let body = '';
       let pxUsed = '';
       let finalUrl = url;
+      let sawRateLimit = false;
       const directR = await fetch(url, {
         headers: { 'User-Agent': UA, ...hdrs },
         redirect: 'follow',
         signal: AbortSignal.timeout(Math.min(3400, rem())),
       }).catch(() => null);
+      if (directR && directR.status === 429) sawRateLimit = true;
       if (directR && directR.ok) {
         body = await directR.text();
         finalUrl = directR.url || url;
       }
       if (!body.includes('#EXTM3U') && miruroPool && typeof miruroPool.getFastNodes === 'function' && typeof miruroPool.fetchViaProxy === 'function' && rem() >= 1500) {
-        const nodes = miruroPool.getFastNodes(3);
+        const nodes = miruroPool.getFastNodes(4);
         if (nodes.length) {
           const pxHit = await Promise.any(nodes.map(async (px) => {
             const pt0 = Date.now();
             const r = await miruroPool.fetchViaProxy(px, url, { timeoutMs: Math.min(3000, rem()), headers: { 'User-Agent': UA, ...hdrs } });
             const t = r && r.body ? r.body.toString('utf8') : '';
+            if (r && r.status === 429) sawRateLimit = true;
             if (!r || r.status < 200 || r.status >= 400 || !t.includes('#EXTM3U')) {
               /* keep miruroPool pristine for miruro.to */
               throw new Error('vr-m3u-px');
@@ -255,7 +258,15 @@ async function getVidRockStreams(meta, publicBaseUrl, deadlineMs) {
           }
         }
       }
-      if (!body.includes('#EXTM3U')) return null;
+      if (!body.includes('#EXTM3U')) {
+        // BeamUp datacenter IP 429s must not discard user-playable VidRock streams:
+        // emit direct playable card with proxyHeaders so the user's device fetches cleanly.
+        if (sawRateLimit) {
+          const { variants, q } = inferQualityFromUrl(finalUrl, '');
+          return { srv, url: finalUrl, body: '', needProxy: false, px: '', variants, q, rateLimited: true };
+        }
+        return null;
+      }
       const needProxy = true;
       const { variants, q } = inferQualityFromUrl(finalUrl, body);
       return { srv, url: finalUrl, body, needProxy, px: pxUsed, variants, q };

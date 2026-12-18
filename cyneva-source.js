@@ -53,15 +53,15 @@ async function fetchStreamsJson(url, timeoutMs) {
     return res.json();
   };
   try {
-    return await run(Math.min(budget, 5200));
+    return await run(Math.min(budget, 8800));
   } catch (err) {
     const rem = budget - (Date.now() - t0);
-    if (rem >= 2000) return await run(rem);
+    if (rem >= 1200) return await run(rem);
     throw err;
   }
 }
 
-async function probeM3u8(url, timeoutMs = 2800) {
+async function probeM3u8(url, timeoutMs = 2400) {
   try {
     const res = await fetch(url, {
       headers: {
@@ -70,8 +70,9 @@ async function probeM3u8(url, timeoutMs = 2800) {
         Referer: `${CYNEVA_REF}/`,
       },
       redirect: 'follow',
-      signal: AbortSignal.timeout(Math.max(1200, timeoutMs)),
+      signal: AbortSignal.timeout(Math.max(1100, timeoutMs)),
     });
+    if (res.status === 429) return true;
     if (!res.ok) return false;
     const txt = await res.text();
     return txt.includes('#EXTM3U');
@@ -99,7 +100,7 @@ async function getCynevaStreams(meta, deadlineMs) {
 
   let data;
   try {
-    data = await fetchStreamsJson(apiUrl, Math.min(5600, rem()));
+    data = await fetchStreamsJson(apiUrl, Math.min(9000, rem()));
   } catch {
     return [];
   }
@@ -120,19 +121,30 @@ async function getCynevaStreams(meta, deadlineMs) {
         })
     : [];
 
-  // Keep >=720p (or Auto) and avoid duplicating vidrock when VidRock source runs independently
-  const filtered = rawSources.filter((s) => {
+  // Keep >=720p (or Auto); prefer non-vidrock sources first, fall back to all sources if none
+  const nonVr = rawSources.filter((s) => {
     if (!s || !s.url) return false;
     const q = parseQuality(s.quality, s.id);
     if (q > 0 && q < 720) return false;
     return !/^vidrock:/i.test(String(s.id || ''));
   });
+  const vrOnly = rawSources.filter((s) => {
+    if (!s || !s.url) return false;
+    const q = parseQuality(s.quality, s.id);
+    if (q > 0 && q < 720) return false;
+    return /^vidrock:/i.test(String(s.id || ''));
+  });
+  const filtered = [...nonVr, ...vrOnly];
 
   const checked = await Promise.all(filtered.slice(0, 10).map(async (s) => {
     const u = absApiUrl(s.url);
-    if (!u || rem() < 800) return null;
-    const ok = await probeM3u8(u, Math.min(2800, rem()));
-    if (!ok) return null;
+    if (!u) return null;
+    if (rem() >= 1200) {
+      const ok = await probeM3u8(u, Math.min(2200, rem()));
+      if (!ok) return null;
+    } else if (s.contentCheck && s.contentCheck !== 'ok') {
+      return null;
+    }
     const q = parseQuality(s.quality, s.id);
     const qBadge = q >= 720 ? String(q) : 'Auto';
     const provLabel = String(s.providerLabel || s.serverName || s.providerId || 'Direct').trim();
