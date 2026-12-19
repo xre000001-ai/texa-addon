@@ -1,8 +1,7 @@
 'use strict';
 
-const BASE_URLS = ['https://4khdhub.one'];
+const BASE_URLS = ['https://4khdhub.lol', 'https://4khdhub.one'];
 const miruroPool = (() => { try { return require('./miruro-pool'); } catch (_) { return null; } })();
-const bbPool = (() => { try { return require('./bb-pool'); } catch (_) { return null; } })();
 
 const MOBILE_UAS = [
   'Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Mobile Safari/537.36',
@@ -27,15 +26,6 @@ function gatherFastProxyNodes(limit = 5) {
   };
   if (miruroPool && typeof miruroPool.getFastNodes === 'function') {
     for (const px of miruroPool.getFastNodes(limit)) push(px);
-  }
-  if (bbPool && typeof bbPool.poolStatus === 'function') {
-    try {
-      const st = bbPool.poolStatus();
-      for (const g of (st && st.goodProxies) || []) {
-        if (g && g.px) push(g.px);
-        if (out.length >= limit * 2) break;
-      }
-    } catch {}
   }
   return out.slice(0, limit);
 }
@@ -1313,6 +1303,8 @@ function audioSortWeight(entry) {
 
 module.exports = {
   get4kHdHubStreams,
+  resolveHubCloud,
+  PLAY_UA,
   isForbidden10Gbps,
   parseHubCloudFinalPage,
   unwrapRedirectorHtml,

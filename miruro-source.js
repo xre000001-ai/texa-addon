@@ -2,7 +2,7 @@
 
 const crypto = require('node:crypto');
 const miruroPool = require('./miruro-pool');
-const { inspectHlsPlaylist, parseQuality } = require('./bingebang-source');
+const { inspectHlsPlaylist, parseQuality } = require('./hls-utils');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
 const TOKEN_SECRET = process.env.TEXA_PLAY_SECRET || crypto.createHash('sha256').update('texa-mr-play-secret-v1').digest('hex');

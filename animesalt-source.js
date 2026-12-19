@@ -2,7 +2,7 @@
 
 const crypto = require('node:crypto');
 const miruroPool = require('./miruro-pool');
-const { inspectHlsPlaylist, parseQuality, parseVariantQuality } = require('./bingebang-source');
+const { inspectHlsPlaylist, parseQuality, parseVariantQuality } = require('./hls-utils');
 
 const BASE_URL = 'https://animesalt.cx';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36';
