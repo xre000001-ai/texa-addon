@@ -265,17 +265,28 @@ async function resolveTicketEntry(entry, postUrl, deadlineMs) {
   } else if (/dl\.fastdokan\.top/i.test(ticket)) {
     const fRes = await fetchHttp(ticket, { referer: lRes.url }, Math.min(3000, deadlineMs - Date.now())).catch(() => null);
     if (fRes && fRes.ok) {
-      for (const dm of fRes.text.matchAll(/href=["'](https?:\/\/[^"']*dldokan\.[^"']+)["']/gi)) {
+      for (const dm of fRes.text.matchAll(/href=["'](https?:\/\/[^"']*(?:dldokan\.|gdlink\.|gdflix\.|ddflix\.)[^"']+)["']/gi)) {
         dlTargets.push({ url: decodeHtml(dm[1]), ref: fRes.url });
       }
     }
   }
 
   const results = [];
-  await Promise.all(dlTargets.slice(0, 2).map(async (t) => {
+  await Promise.all(dlTargets.slice(0, 3).map(async (t) => {
     if (/dldokan\./i.test(t.url)) {
       const got = await resolveDldokanPage(t.url, t.ref, deadlineMs);
       for (const g of got) results.push({ ...g, q: entry.q, mb: entry.mb, ctx: entry.ctx });
+    } else if (/gdlink\.|gdflix\.|ddflix\./i.test(t.url)) {
+      const gRes = await fetchHttp(t.url, { referer: t.ref }, Math.min(3000, deadlineMs - Date.now())).catch(() => null);
+      if (gRes && gRes.ok) {
+        for (const gm of gRes.text.matchAll(/https:\/\/video-downloads\.googleusercontent\.com\/[A-Za-z0-9_=-]+/g)) {
+          results.push({ url: gm[0], server: 'GDirect', referer: gRes.url, q: entry.q, mb: entry.mb, ctx: entry.ctx });
+        }
+        for (const rm of gRes.text.matchAll(/https?:\/\/[^"'\s<>]*(?:r2\.cloudflarestorage\.com|workers\.dev|pixeldrain\.(?:dev|com)\/(?:u|api\/file)\/)[^"'\s<>]*/gi)) {
+          let u = rm[0].replace(/\/u\//i, '/api/file/');
+          if (!isForbidden10Gbps('', u)) results.push({ url: u, server: /pixeldrain/i.test(u) ? 'PixelDrain' : 'GDFlix', referer: gRes.url, q: entry.q, mb: entry.mb, ctx: entry.ctx });
+        }
+      }
     }
   }));
   return results;

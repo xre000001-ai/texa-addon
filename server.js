@@ -200,7 +200,7 @@ async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
     const deadline = Date.now() + effectiveTmo;
     work = (async () => {
       const metaP = resolveMetaFast(type, rawId);
-      const metaBudget = Math.min(1800, Math.max(1100, effectiveTmo - 4200));
+      const metaBudget = Math.min(3500, Math.max(2200, effectiveTmo - 4500));
       const meta = await Promise.race([metaP, new Promise((r) => setTimeout(() => r(null), metaBudget))]);
       if (!meta) return { streams: [] };
 

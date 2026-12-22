@@ -276,7 +276,7 @@ function collectServerTargets(html, releaseText) {
   return targets.sort((a, b) => (b.q - a.q) || (b.mb - a.mb)).slice(0, 4);
 }
 
-async function getFojikStreams(meta, deadlineMs = Date.now() + 9200) {
+async function getFojikStreams(meta, deadlineMs = Date.now() + 9800) {
   if (!meta || meta.isSeries || !meta.title) return [];
   const ck = `${meta.imdbId || meta.tmdbId || meta.title}`;
   const hit = _streamCache.get(ck);
@@ -288,8 +288,8 @@ async function getFojikStreams(meta, deadlineMs = Date.now() + 9200) {
 
   for (const qTitle of titles) {
     const rem = deadlineMs - Date.now();
-    if (rem < 2500) break;
-    const sr = await fojikPool.raceFojikHtml(`${BASE_URL}/?s=${encodeURIComponent(qTitle)}`, `${BASE_URL}/`, Math.min(4200, rem - 1500));
+    if (rem < 2200) break;
+    const sr = await fojikPool.raceFojikHtml(`${BASE_URL}/?s=${encodeURIComponent(qTitle)}`, `${BASE_URL}/`, Math.min(3800, rem - 1000));
     if (!sr || !sr.html) continue;
     match = pickBestMatch(parseSearchResults(sr.html), qTitle, wy);
     if (match) break;
@@ -297,8 +297,8 @@ async function getFojikStreams(meta, deadlineMs = Date.now() + 9200) {
   if (!match) return [];
 
   const remPost = deadlineMs - Date.now();
-  if (remPost < 2000) return [];
-  const postRes = await fojikPool.raceFojikHtml(match.href, `${BASE_URL}/`, Math.min(4200, remPost - 1200));
+  if (remPost < 1800) return [];
+  const postRes = await fojikPool.raceFojikHtml(match.href, `${BASE_URL}/`, Math.min(3600, remPost - 900));
   if (!postRes || !postRes.html) return [];
 
   const rows = parseDownloadRows(postRes.html, match.href).slice(0, 2);
@@ -306,9 +306,9 @@ async function getFojikStreams(meta, deadlineMs = Date.now() + 9200) {
 
   const rowStreams = await Promise.all(rows.map(async (row) => {
     const rLeft = deadlineMs - Date.now();
-    if (rLeft < 1200) return [];
-    const r1 = await postForm(row.action, { FU: row.FU, FN: row.FN }, match.href, Math.min(3500, rLeft));
-    const linksPageUrl = await resolveDest(r1, 0, deadlineMs - 1400);
+    if (rLeft < 1000) return [];
+    const r1 = await postForm(row.action, { FU: row.FU, FN: row.FN }, match.href, Math.min(3000, rLeft));
+    const linksPageUrl = await resolveDest(r1, 0, deadlineMs - 500);
     if (!linksPageUrl) return [];
     const lp = await sendReq('GET', linksPageUrl, { Referer: `${BASE_URL}/` }, null, Math.min(3200, deadlineMs - Date.now())).catch(() => null);
     if (!lp || !lp.text) return [];
