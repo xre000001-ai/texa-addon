@@ -121,18 +121,19 @@ async function fetchOneProxy(px, url, referer, timeoutMs) {
 
 async function raceFojikHtml(url, referer = 'https://fojik.site/', timeoutMs = 6000) {
   const t0 = Date.now();
-  const nodes = getFastNodes(8);
+  const nodes = getFastNodes(12);
   if (!nodes.length) {
     refreshPool(false).catch(() => {});
     return null;
   }
-  const wave1 = nodes.slice(0, 4);
-  const wave2 = nodes.slice(4, 8);
+  const wave1 = nodes.slice(0, 6);
+  const wave2 = nodes.slice(6, 12);
+  const w1Tmo = Math.max(1200, Math.min(timeoutMs, 2800));
   try {
-    return await Promise.any(wave1.map((px) => fetchOneProxy(px, url, referer, timeoutMs)));
+    return await Promise.any(wave1.map((px) => fetchOneProxy(px, url, referer, w1Tmo)));
   } catch {
     const rem = timeoutMs - (Date.now() - t0);
-    if (wave2.length && rem >= 1500) {
+    if (wave2.length && rem >= 1100) {
       try {
         return await Promise.any(wave2.map((px) => fetchOneProxy(px, url, referer, rem)));
       } catch {}
@@ -146,7 +147,7 @@ async function fetchOneRequestProxy(px, url, opts, timeoutMs) {
   const t0 = Date.now();
   const r = await miruroPool.fetchViaProxy(px, url, {
     method: opts.method || 'GET',
-    timeoutMs: Math.max(1200, Math.min(timeoutMs, 4800)),
+    timeoutMs: Math.max(1200, Math.min(timeoutMs, 3400)),
     headers: {
       'User-Agent': UA,
       Accept: '*/*',
@@ -170,18 +171,19 @@ async function fetchOneRequestProxy(px, url, opts, timeoutMs) {
 
 async function raceFojikRequest(url, opts = {}, timeoutMs = 5500, preferPx = '') {
   const t0 = Date.now();
-  const rawNodes = getFastNodes(10);
-  const nodes = preferPx && !rawNodes.slice(0, 3).includes(preferPx)
+  const rawNodes = getFastNodes(14);
+  const nodes = preferPx && !rawNodes.slice(0, 4).includes(preferPx)
     ? [preferPx, ...rawNodes.filter((n) => n !== preferPx)]
     : rawNodes;
   if (!nodes.length) return null;
-  const wave1 = nodes.slice(0, 4);
-  const wave2 = nodes.slice(4, 8);
+  const wave1 = nodes.slice(0, 6);
+  const wave2 = nodes.slice(6, 12);
+  const w1Tmo = Math.max(1200, Math.min(timeoutMs, 2600));
   try {
-    return await Promise.any(wave1.map((px) => fetchOneRequestProxy(px, url, opts, timeoutMs)));
+    return await Promise.any(wave1.map((px) => fetchOneRequestProxy(px, url, opts, w1Tmo)));
   } catch {
     const rem = timeoutMs - (Date.now() - t0);
-    if (wave2.length && rem >= 1500) {
+    if (wave2.length && rem >= 1100) {
       try {
         return await Promise.any(wave2.map((px) => fetchOneRequestProxy(px, url, opts, rem)));
       } catch {}

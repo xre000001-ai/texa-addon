@@ -72,12 +72,12 @@ async function probeM3u8(url, timeoutMs = 2400) {
       redirect: 'follow',
       signal: AbortSignal.timeout(Math.max(1100, timeoutMs)),
     });
-    if (res.status === 429) return true;
-    if (!res.ok) return false;
+    if (res.status === 429) return 'ok';
+    if (!res.ok) return 'bad';
     const txt = await res.text();
-    return txt.includes('#EXTM3U');
+    return txt.includes('#EXTM3U') ? 'ok' : 'bad';
   } catch {
-    return false;
+    return 'timeout';
   }
 }
 
@@ -140,8 +140,9 @@ async function getCynevaStreams(meta, deadlineMs) {
     const u = absApiUrl(s.url);
     if (!u) return null;
     if (rem() >= 1200) {
-      const ok = await probeM3u8(u, Math.min(2200, rem()));
-      if (!ok) return null;
+      const st = await probeM3u8(u, Math.min(2200, rem()));
+      if (st === 'bad') return null;
+      if (st === 'timeout' && s.contentCheck !== 'ok') return null;
     } else if (s.contentCheck && s.contentCheck !== 'ok') {
       return null;
     }

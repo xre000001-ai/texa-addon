@@ -264,6 +264,7 @@ function collectServerTargets(html, releaseText) {
       seen.add(href);
       if (!/technews24/i.test(href)) continue;
       const srv = (stripTags(am[2]) || 'Server').replace(/\bgds\b/i, 'R2');
+      if (/^1fi(?:chier)?$/i.test(srv)) continue;
       targets.push({
         href,
         serverName: srv,
@@ -273,8 +274,11 @@ function collectServerTargets(html, releaseText) {
       });
     }
   }
-  return targets.sort((a, b) => (b.q - a.q) || (b.mb - a.mb)).slice(0, 4);
+  const srvScore = (s) => (/^R2$/i.test(s) ? 2 : (/1drive|gdrive/i.test(s) ? 1 : 0));
+  return targets.sort((a, b) => (b.q - a.q) || (srvScore(b.serverName) - srvScore(a.serverName)) || (b.mb - a.mb)).slice(0, 2);
 }
+
+const _linksPageCache = new Map();
 
 async function getFojikStreams(meta, deadlineMs = Date.now() + 9800) {
   if (!meta || meta.isSeries || !meta.title) return [];
@@ -285,12 +289,14 @@ async function getFojikStreams(meta, deadlineMs = Date.now() + 9800) {
   const titles = [meta.title, meta.originalTitle].filter((t, i, a) => t && a.indexOf(t) === i);
   const wy = Number(meta.year) || 0;
   let match = null;
+  let stickyPx = '';
 
   for (const qTitle of titles) {
     const rem = deadlineMs - Date.now();
     if (rem < 2200) break;
-    const sr = await fojikPool.raceFojikHtml(`${BASE_URL}/?s=${encodeURIComponent(qTitle)}`, `${BASE_URL}/`, Math.min(3800, rem - 1000));
+    const sr = await fojikPool.raceFojikHtml(`${BASE_URL}/?s=${encodeURIComponent(qTitle)}`, `${BASE_URL}/`, Math.min(3600, rem - 1000));
     if (!sr || !sr.html) continue;
+    stickyPx = sr.px || stickyPx;
     match = pickBestMatch(parseSearchResults(sr.html), qTitle, wy);
     if (match) break;
   }
@@ -298,8 +304,9 @@ async function getFojikStreams(meta, deadlineMs = Date.now() + 9800) {
 
   const remPost = deadlineMs - Date.now();
   if (remPost < 1800) return [];
-  const postRes = await fojikPool.raceFojikHtml(match.href, `${BASE_URL}/`, Math.min(3600, remPost - 900));
+  const postRes = await fojikPool.raceFojikHtml(match.href, `${BASE_URL}/`, Math.min(3400, remPost - 900));
   if (!postRes || !postRes.html) return [];
+  stickyPx = postRes.px || stickyPx;
 
   const rows = parseDownloadRows(postRes.html, match.href).slice(0, 2);
   if (!rows.length) return [];
@@ -307,16 +314,25 @@ async function getFojikStreams(meta, deadlineMs = Date.now() + 9800) {
   const rowStreams = await Promise.all(rows.map(async (row) => {
     const rLeft = deadlineMs - Date.now();
     if (rLeft < 1000) return [];
-    const r1 = await postForm(row.action, { FU: row.FU, FN: row.FN }, match.href, Math.min(3000, rLeft));
-    const linksPageUrl = await resolveDest(r1, 0, deadlineMs - 500);
+    const lKey = `${match.href}|${row.FU.slice(0, 48)}`;
+    let linksPageUrl = _linksPageCache.get(lKey);
+    if (!linksPageUrl) {
+      const r1 = await postForm(row.action, { FU: row.FU, FN: row.FN }, match.href, Math.min(3000, rLeft), stickyPx);
+      linksPageUrl = await resolveDest(r1, 0, deadlineMs - 500);
+      if (linksPageUrl) {
+        if (_linksPageCache.size > 120) _linksPageCache.delete(_linksPageCache.keys().next().value);
+        _linksPageCache.set(lKey, linksPageUrl);
+      }
+    }
     if (!linksPageUrl) return [];
-    const lp = await sendReq('GET', linksPageUrl, { Referer: `${BASE_URL}/` }, null, Math.min(3200, deadlineMs - Date.now())).catch(() => null);
+    const lp = await sendReq('GET', linksPageUrl, { Referer: `${BASE_URL}/` }, null, Math.min(3200, deadlineMs - Date.now()), stickyPx).catch(() => null);
     if (!lp || !lp.text) return [];
+    const px2 = lp.px || stickyPx;
     const targets = collectServerTargets(lp.text, `${match.title} ${row.FN}`);
     const resolved = await Promise.all(targets.map(async (t) => {
       const tLeft = deadlineMs - Date.now();
       if (tLeft < 900) return null;
-      const g = await sendReq('GET', t.href, { Referer: linksPageUrl }, null, Math.min(3000, tLeft)).catch(() => null);
+      const g = await sendReq('GET', t.href, { Referer: linksPageUrl }, null, Math.min(3000, tLeft), px2).catch(() => null);
       let destUrl = await resolveDest(g, 0, deadlineMs - 600);
       if (!destUrl) return null;
       if (destUrl.includes('boabd.')) destUrl = await resolveBoabdLink(destUrl, Math.min(2500, deadlineMs - Date.now()));

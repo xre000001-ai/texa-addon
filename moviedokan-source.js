@@ -196,15 +196,33 @@ async function resolveDldokanPage(dlUrl, referer, deadlineMs) {
     out.push({ url: u, server: srv, referer: r.url });
   }
 
-  // 2. dldokan.com /download/fastdl.php?go=1&token=... -> dk.instantphotos.vip -> googleusercontent MKV/MP4
+  // 2. dldokan.biz /download/instant.php?token=... (direct R2 MKV) + /download/fastdl.php?go=1&token=...
   const ftM = /fastToken\s*=\s*["']([^"']+)["']/i.exec(html) || /\/file\/([A-Za-z0-9_-]+)/.exec(r.url);
-  if (ftM && ftM[1] && deadlineMs - Date.now() > 1200) {
+  if (ftM && ftM[1] && deadlineMs - Date.now() > 900) {
     const origin = new URL(r.url).origin;
-    const fRes = await fetchHttp(`${origin}/download/fastdl.php?go=1&token=${encodeURIComponent(ftM[1])}`, {
+    const tok = encodeURIComponent(ftM[1]);
+    const instantP = fetchHttp(`${origin}/download/instant.php?token=${tok}`, {
+      referer: r.url,
+    }, Math.min(3400, deadlineMs - Date.now())).catch(() => null);
+    const fastdlP = fetchHttp(`${origin}/download/fastdl.php?go=1&token=${tok}`, {
       method: 'POST',
       referer: r.url,
       headers: { 'X-Requested-With': 'XMLHttpRequest' },
-    }, Math.min(3200, deadlineMs - Date.now())).catch(() => null);
+    }, Math.min(3000, deadlineMs - Date.now())).catch(() => null);
+
+    const [instRes, fRes] = await Promise.all([instantP, fastdlP]);
+    if (instRes && instRes.ok && instRes.text) {
+      for (const rm of instRes.text.matchAll(/https?:\/\/[^"'\s<>]+\.(?:r2\.dev|r2\.cloudflarestorage\.com|workers\.dev)\/[^"'\s<>]+/gi)) {
+        const u = decodeHtml(rm[0]);
+        if (!isForbidden10Gbps('', u)) out.push({ url: u, server: /r2\./i.test(u) ? 'FastR2' : 'CDN', referer: instRes.url || r.url });
+      }
+      for (const gm of instRes.text.matchAll(/https:\/\/video-downloads\.googleusercontent\.com\/[A-Za-z0-9_=-]+/g)) {
+        out.push({ url: gm[0], server: 'GDirect', referer: instRes.url || r.url });
+      }
+      for (const pm of instRes.text.matchAll(/https?:\/\/pixeldrain\.(?:dev|com)\/(?:u|api\/file)\/[A-Za-z0-9_-]+/gi)) {
+        out.push({ url: pm[0].replace(/\/u\//i, '/api/file/'), server: 'PixelDrain', referer: instRes.url || r.url });
+      }
+    }
     if (fRes && fRes.ok) {
       try {
         const j = JSON.parse(fRes.text);
@@ -218,7 +236,7 @@ async function resolveDldokanPage(dlUrl, referer, deadlineMs) {
               for (const gm of dkRes.text.matchAll(/https:\/\/video-downloads\.googleusercontent\.com\/[A-Za-z0-9_=-]+/g)) {
                 out.push({ url: gm[0], server: 'GDirect', referer: dkUrl });
               }
-              for (const rm of dkRes.text.matchAll(/https?:\/\/[^"'\s<>]*(?:r2\.cloudflarestorage\.com|workers\.dev|pixeldrain\.com\/api\/file\/)[^"'\s<>]*/gi)) {
+              for (const rm of dkRes.text.matchAll(/https?:\/\/[^"'\s<>]*(?:r2\.cloudflarestorage\.com|r2\.dev|workers\.dev|pixeldrain\.com\/api\/file\/)[^"'\s<>]*/gi)) {
                 if (!isForbidden10Gbps('', rm[0])) out.push({ url: rm[0], server: 'CDN', referer: dkUrl });
               }
             }
@@ -365,4 +383,5 @@ module.exports = {
   cleanTitle,
   scoreTitleMatch,
   collectLinkEntries,
+  resolveDldokanPage,
 };

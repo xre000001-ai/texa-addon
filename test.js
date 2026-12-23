@@ -180,6 +180,31 @@ async function runUnitTests() {
     assert.equal(await verifyPlayableStream(refEntry), true);
     assert.equal(refEntry.stream.behaviorHints.proxyHeaders.request.Referer, 'https://hubcloud.mov/');
     assert.equal(refEntry.stream.behaviorHints.notWebReady, true);
+
+    // Workers.dev: fullRef 403 quota error must still fall back to originRef 206
+    global.fetch = async (url, opts) => {
+      const ref = (opts && opts.headers && opts.headers.Referer) || '';
+      if (String(url).includes('orig-only.workers.dev/file.mkv')) {
+        if (ref === 'https://gamerxyt.com/') {
+          return new Response(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]), { status: 206, headers: { 'content-type': 'video/x-matroska' } });
+        }
+        return new Response('{"error":{"code":403,"message":"The download quota for this file has been exceeded."}}', { status: 403, headers: { 'content-type': 'text/html' } });
+      }
+      if (String(url).includes('dldokan.biz/file/tok123')) {
+        return new Response('<script>const currentToken="tok123";</script>', { status: 200 });
+      }
+      if (String(url).includes('dldokan.biz/download/instant.php?token=tok123')) {
+        return new Response('<a href="https://pub-123.r2.dev/Movie.1080p.mkv">Download</a>', { status: 200 });
+      }
+      return new Response('', { status: 500 });
+    };
+    const origOnlyEntry = { server: 'CF-Workers', mb: 5000, referer: 'https://gamerxyt.com/hubcloud.php?id=1', stream: { url: 'https://orig-only.workers.dev/file.mkv', behaviorHints: { notWebReady: false, proxyHeaders: { request: {} } } } };
+    assert.equal(await verifyPlayableStream(origOnlyEntry), true);
+    assert.equal(origOnlyEntry.stream.behaviorHints.proxyHeaders.request.Referer, 'https://gamerxyt.com/');
+
+    const { resolveDldokanPage } = require('./moviedokan-source');
+    const mdLinks = await resolveDldokanPage('https://dldokan.biz/file/tok123', 'https://linkshield.cfd/', Date.now() + 4000);
+    assert.ok(mdLinks.some((x) => x.server === 'FastR2' && x.url === 'https://pub-123.r2.dev/Movie.1080p.mkv'), 'MovieDokan instant.php R2 extraction missing');
   } finally {
     global.fetch = origFetch;
   }

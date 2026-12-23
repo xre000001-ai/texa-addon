@@ -1079,7 +1079,6 @@ async function verifyPlayableStream(entry, timeoutMs = 1800) {
         }
         return true;
       }
-      if (rFullRef.quotaDead) return false;
       if (originRef !== referer) {
         const rOrig = await probeWithHeaders(stream.url, { Referer: originRef }, Math.min(timeoutMs, 1600));
         if (rOrig.ok) {
@@ -1092,7 +1091,9 @@ async function verifyPlayableStream(entry, timeoutMs = 1800) {
           }
           return true;
         }
-        if (rOrig.quotaDead) return false;
+        if (rFullRef.quotaDead && rOrig.quotaDead) return false;
+      } else if (rFullRef.quotaDead) {
+        return false;
       }
     }
     const r1 = await probeWithHeaders(stream.url, {});
@@ -1233,7 +1234,7 @@ async function get4kHdHubStreams(meta, deadlineMs = Date.now() + 7200) {
       return passed;
     };
 
-    const pickedItems = items.slice(0, 8);
+    const pickedItems = items.slice(0, 10);
     const remWait = Math.max(300, softDeadline - Date.now());
     await new Promise((resolve) => {
       let settled = false;
