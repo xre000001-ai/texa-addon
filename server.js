@@ -192,7 +192,7 @@ async function runSourceWithRetry(fn, srcDeadline) {
 
 async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
   const publicBaseUrl = getPublicBaseUrl(req);
-  const effectiveTmo = tmoMs >= 2000 ? tmoMs : 10800;
+  const effectiveTmo = Math.min(9600, tmoMs >= 2000 ? tmoMs : 9500);
   const key = `${publicBaseUrl}|${type}|${rawId}|${cfg.vidrock ? 1 : 0}|${cfg.cyneva ? 1 : 0}|${cfg.hub4k ? 1 : 0}|${cfg.animesalt ? 1 : 0}|${cfg.miruro ? 1 : 0}|${cfg.moviedokan ? 1 : 0}|${cfg.fojik ? 1 : 0}|${cfg.katdrama ? 1 : 0}|${effectiveTmo}`;
 
   let work = INFLIGHT.get(key);

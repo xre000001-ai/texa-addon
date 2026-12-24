@@ -59,7 +59,7 @@ async function raceProxiesForHtml(nodes, url, referer, timeoutMs) {
 }
 
 async function fetchPageHedged(url, referer = `${BASE_URLS[0]}/`, timeoutMs = 10000) {
-  const nodes = gatherFastProxyNodes(5);
+  const nodes = gatherFastProxyNodes(3);
   if (!nodes.length || timeoutMs < 1400) {
     try {
       const res = await fetch(url, {
@@ -1021,30 +1021,26 @@ async function probeRange(url, headers, timeoutMs = 2400) {
     recordHostPerf(url, false, ttfbMs, 0);
     return { ok: false, status: res.status, badBody: true, ttfbMs, kbps: 0 };
   }
-  // Peek initial bytes (up to ~192KB / 650ms burst) to reject disguised HTML/ZIP & measure speed
+  // Peek initial bytes (first chunk only) to reject disguised HTML/ZIP without stalling verification
   let kbps = 0;
   try {
     const reader = res.body && res.body.getReader ? res.body.getReader() : null;
     if (reader) {
-      let bytes = 0;
       const tRead = Date.now();
-      const first = await reader.read();
+      const first = await Promise.race([
+        reader.read(),
+        new Promise((r) => setTimeout(() => r(null), Math.max(400, timeoutMs - (Date.now() - t0) - 100))),
+      ]);
       if (first && first.value) {
         if (isBadHeaderBytes(first.value)) {
           try { await reader.cancel(); } catch { /* ignore */ }
           recordHostPerf(url, false, ttfbMs, 0);
           return { ok: false, status: res.status, badBody: true, ttfbMs, kbps: 0 };
         }
-        bytes += first.value.length;
-      }
-      while (!first.done && bytes < 196608 && Date.now() - tRead < 650 && Date.now() - t0 < timeoutMs - 150) {
-        const next = await reader.read();
-        if (next.done || !next.value) break;
-        bytes += next.value.length;
+        const dtSec = Math.max(0.05, (Date.now() - tRead) / 1000);
+        if (first.value.length >= 4096) kbps = Math.round((first.value.length / 1024) / dtSec);
       }
       try { await reader.cancel(); } catch { /* ignore */ }
-      const dtSec = Math.max(0.05, (Date.now() - tRead) / 1000);
-      if (bytes >= 65536) kbps = Math.round((bytes / 1024) / dtSec);
     }
   } catch { /* ignore peek read errors if status/ct already valid */ }
   recordHostPerf(url, true, ttfbMs, kbps);
@@ -1163,18 +1159,21 @@ async function get4kHdHubStreams(meta, deadlineMs = Date.now() + 7200) {
     return sCached.streams;
   }
 
-  for (const baseUrl of BASE_URLS) {
-    const leftFind = deadlineMs - Date.now();
-    if (leftFind < 900) break;
-    const findDeadline = Math.min(deadlineMs - 2200, Date.now() + 3800);
-    const pageUrl = await findPageUrl(meta, baseUrl, Math.max(Date.now() + 900, findDeadline));
-    if (!pageUrl) continue;
+  // Search all 4kHdHub base domains in parallel so one slow mirror never burns 3.8s
+  const findDeadline = Math.min(deadlineMs - 2000, Date.now() + 3400);
+  let pageUrl = await raceFirstTruthy(
+    BASE_URLS.map((baseUrl) => findPageUrl(meta, baseUrl, Math.max(Date.now() + 900, findDeadline)).then((u) => (u ? { baseUrl, pageUrl: u } : null)))
+  );
+  const tryBases = pageUrl ? [pageUrl] : [];
+  for (const hit of tryBases) {
+    const baseUrl = hit.baseUrl;
+    const pUrl = hit.pageUrl;
     const leftHtml = deadlineMs - Date.now();
     if (leftHtml < 800) break;
-    const html = await fetchPageHtmlCached(pageUrl, `${baseUrl}/`, Math.min(3200, leftHtml - 500));
+    const html = await fetchPageHtmlCached(pUrl, `${baseUrl}/`, Math.min(3000, leftHtml - 500));
     if (!html) continue;
 
-    const items = extractDownloadItems(html, meta, pageUrl);
+    const items = extractDownloadItems(html, meta, pUrl);
     if (!items.length) continue;
 
     // Prioritize 2160p/1080p/720p over 480p and stream-friendly sizes (<=38GB 4K / <=22GB 1080p) ahead of 60-82GB remuxes before slicing/resolving
@@ -1218,12 +1217,12 @@ async function get4kHdHubStreams(meta, deadlineMs = Date.now() + 7200) {
         toVerify.push(entry);
       }
       if (!toVerify.length) return [];
-      const vMs = Math.max(1400, Math.min(2800, softDeadline - Date.now() - 80));
+      const vMs = Math.max(1200, Math.min(2400, softDeadline - Date.now() - 80));
       const passed = [];
       await Promise.all(toVerify.map(async (entry) => {
         let ok = await verifyPlayableStream(entry, vMs).catch(() => false);
         if (!ok && softDeadline - Date.now() >= 1200) {
-          await new Promise((r) => setTimeout(r, 200));
+          await new Promise((r) => setTimeout(r, 150));
           ok = await verifyPlayableStream(entry, Math.min(vMs, Math.max(800, softDeadline - Date.now() - 80))).catch(() => false);
         }
         if (ok) {
@@ -1234,7 +1233,7 @@ async function get4kHdHubStreams(meta, deadlineMs = Date.now() + 7200) {
       return passed;
     };
 
-    const pickedItems = items.slice(0, 10);
+    const pickedItems = items.slice(0, 6);
     const remWait = Math.max(300, softDeadline - Date.now());
     await new Promise((resolve) => {
       let settled = false;
@@ -1248,9 +1247,9 @@ async function get4kHdHubStreams(meta, deadlineMs = Date.now() + 7200) {
         resolve();
       };
       const hardTimer = setTimeout(finish, remWait);
-      const threshold = Math.min(pickedItems.length, Math.max(4, Math.ceil(pickedItems.length * 0.75)));
+      const threshold = Math.min(pickedItems.length, Math.max(3, Math.ceil(pickedItems.length * 0.65)));
       for (const it of pickedItems) {
-        resolveDownloadItem(it, pageUrl, meta.runtime, meta, verifyBatch)
+        resolveDownloadItem(it, pUrl, meta.runtime, meta, verifyBatch)
           .catch(() => [])
           .finally(() => {
             doneCount++;
