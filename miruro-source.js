@@ -272,13 +272,13 @@ async function fetchWatchPage(animeId, episodeNum, timeoutMs = 4500, slugHint = 
   const slug = slugHint || '-';
   let res = await miruroPool.raceMiruro(`/watch/${encodeURIComponent(animeId)}/${encodeURIComponent(slug)}/__data.json?ep=${ep}`, {
     count: 10,
-    timeoutMs: Math.min(timeoutMs, 5200),
+    timeoutMs: Math.min(timeoutMs, 4600),
     accept: isValidMiruroJson,
   }).catch(() => null);
   if (!res) {
     res = await miruroPool.raceMiruro(`/watch/${encodeURIComponent(animeId)}/${encodeURIComponent(slug)}/__data.json?ep=${ep}`, {
       count: 12,
-      timeoutMs: Math.min(timeoutMs, 4200),
+      timeoutMs: Math.min(timeoutMs, 3800),
       accept: isValidMiruroJson,
     }).catch(() => null);
   }
@@ -352,10 +352,10 @@ async function resolveWatchForMeta(meta, deadlineMs) {
     }
   }
 
-  const searchBudget = Math.min(3600, Math.max(1800, deadlineMs - Date.now() - 3200));
+  const searchBudget = Math.min(3000, Math.max(1600, deadlineMs - Date.now() - 3200));
   let items = await searchMiruro(queries[0], searchBudget);
-  if ((!items || !items.length) && deadlineMs - Date.now() >= 3200) {
-    items = await searchMiruro(queries[0], Math.min(3600, deadlineMs - Date.now() - 2000));
+  if ((!items || !items.length) && deadlineMs - Date.now() >= 3000) {
+    items = await searchMiruro(queries[0], Math.min(3000, deadlineMs - Date.now() - 2000));
   }
   if ((!items || !items.length || !items.some((it) => scoreSearchItem(it, meta) >= 95)) && queries[1]) {
     const more = await searchMiruro(queries[1], Math.min(3200, Math.max(1500, deadlineMs - Date.now() - 2000)));
@@ -433,7 +433,7 @@ async function resolveWatchForMeta(meta, deadlineMs) {
   const firstWatch = await fetchWatchPage(
     directPick.id,
     firstEpToFetch,
-    Math.min(4800, Math.max(1800, deadlineMs - Date.now() - 1300)),
+    Math.min(3600, Math.max(1500, deadlineMs - Date.now() - 1200)),
     slugifyMiruroTitle(directPick)
   );
   if (!firstWatch) return null;
@@ -804,11 +804,11 @@ async function getMiruroStreams(meta, publicBaseUrl, deadlineMs = Date.now() + 1
   }
 
   if (!jobs.length) return [];
-  const softDeadline = Math.max(Date.now() + 600, deadlineMs - 220);
-  const leftMs = Math.max(800, Math.min(1750, softDeadline - Date.now() - 60));
+  const softDeadline = Math.max(Date.now() + 600, deadlineMs - 180);
+  const leftMs = Math.max(750, Math.min(1350, softDeadline - Date.now() - 50));
 
   // Fetch and inspect ALL Miruro servers in parallel; collect incrementally and trigger a short
-  // 450ms grace window once >= 12 servers (or >= 75%) finish so 1-2 hanging CDNs never stall all streams.
+  // 280ms grace window once >= 6 servers finish so slow CDNs never stall all streams.
   const streams = [];
   const remWait = Math.max(300, softDeadline - Date.now());
   await new Promise((resolve) => {
@@ -823,7 +823,7 @@ async function getMiruroStreams(meta, publicBaseUrl, deadlineMs = Date.now() + 1
       resolve();
     };
     const hardTimer = setTimeout(finish, remWait);
-    const threshold = Math.min(jobs.length, Math.max(10, Math.ceil(jobs.length * 0.75)));
+    const threshold = Math.min(jobs.length, 6);
     for (const job of jobs) {
       inspectServerJob(job, meta, publicBaseUrl, leftMs)
         .then((card) => { if (card) streams.push(card); })
@@ -831,8 +831,8 @@ async function getMiruroStreams(meta, publicBaseUrl, deadlineMs = Date.now() + 1
         .finally(() => {
           doneCount++;
           if (doneCount >= jobs.length) return finish();
-          if (!graceTimer && streams.length >= 10 && doneCount >= threshold) {
-            graceTimer = setTimeout(finish, Math.min(450, Math.max(50, softDeadline - Date.now())));
+          if (!graceTimer && streams.length >= 6 && doneCount >= threshold) {
+            graceTimer = setTimeout(finish, Math.min(280, Math.max(50, softDeadline - Date.now())));
           }
         });
     }

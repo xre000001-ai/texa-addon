@@ -28,19 +28,16 @@ const {
   rewriteMiruroM3u8,
 } = require('./miruro-source');
 const { getMovieDokanStreams } = require('./moviedokan-source');
-const { getFojikStreams } = require('./fojik-source');
-const { getKatDramaStreams } = require('./katdrama-source');
 const miruroPool = require('./miruro-pool');
-const fojikPool = require('./fojik-pool');
 
 const PORT = parseInt(process.env.PORT || '7000', 10);
 const AS_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36';
 
 const BASE_MANIFEST = {
   id: 'org.stremio.texa',
-  version: require('./package.json').version || '1.5.0',
+  version: require('./package.json').version || '1.6.0',
   name: 'Texa',
-  description: 'Fast Stremio addon combining VidRock, Cyneva, 4kHdHub, AnimeSalt, Miruro, MovieDokan, Fojik & KatDrama (no 10Gbps)',
+  description: 'Fast Stremio addon combining VidRock, Cyneva, 4kHdHub, AnimeSalt, Miruro & MovieDokan (no 10Gbps)',
   resources: ['stream'],
   types: ['movie', 'series'],
   idPrefixes: ['tt', 'tmdb'],
@@ -77,8 +74,6 @@ function parseCfg(cfgStr) {
     animesalt: true,
     miruro: true,
     moviedokan: true,
-    fojik: true,
-    katdrama: true,
   };
   if (!cfgStr) return out;
   try {
@@ -90,8 +85,6 @@ function parseCfg(cfgStr) {
       if (obj.as === 0 || obj.animesalt === false) out.animesalt = false;
       if (obj.mr === 0 || obj.miruro === false) out.miruro = false;
       if (obj.mdk === 0 || obj.moviedokan === false) out.moviedokan = false;
-      if (obj.fj === 0 || obj.fojik === false) out.fojik = false;
-      if (obj.kd === 0 || obj.katdrama === false) out.katdrama = false;
     }
   } catch { /* ignore */ }
   return out;
@@ -130,15 +123,13 @@ function renderConfigureHtml(baseUrl) {
 <body>
 <div class="card">
   <h1>Texa Addon</h1>
-  <p>Streams from <strong>VidRock</strong>, <strong>Cyneva</strong>, <strong>4kHdHub</strong>, <strong>AnimeSalt</strong>, <strong>Miruro</strong>, <strong>MovieDokan</strong>, <strong>Fojik</strong> &amp; <strong>KatDrama</strong> (excluding 10Gbps).</p>
+  <p>Streams from <strong>VidRock</strong>, <strong>Cyneva</strong>, <strong>4kHdHub</strong>, <strong>AnimeSalt</strong>, <strong>Miruro</strong> &amp; <strong>MovieDokan</strong> (excluding 10Gbps).</p>
   <label><input type="checkbox" id="vr" checked /> Enable VidRock</label>
   <label><input type="checkbox" id="cy" checked /> Enable Cyneva</label>
   <label><input type="checkbox" id="hd" checked /> Enable 4kHdHub</label>
   <label><input type="checkbox" id="as" checked /> Enable AnimeSalt</label>
   <label><input type="checkbox" id="mr" checked /> Enable Miruro</label>
   <label><input type="checkbox" id="mdk" checked /> Enable MovieDokan</label>
-  <label><input type="checkbox" id="fj" checked /> Enable Fojik</label>
-  <label><input type="checkbox" id="kd" checked /> Enable KatDrama</label>
   <div style="margin-top:18px">
     <a class="btn" id="install" href="#">Install in Stremio</a>
     <button class="btn btn-sec" id="copy" type="button">Copy Manifest URL</button>
@@ -147,7 +138,7 @@ function renderConfigureHtml(baseUrl) {
 </div>
 <script>
 const base = ${JSON.stringify(baseUrl)};
-const IDS = ['vr','cy','hd','as','mr','mdk','fj','kd'];
+const IDS = ['vr','cy','hd','as','mr','mdk'];
 function buildUrl() {
   const vals = {};
   let all = true;
@@ -193,14 +184,14 @@ async function runSourceWithRetry(fn, srcDeadline) {
 async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
   const publicBaseUrl = getPublicBaseUrl(req);
   const effectiveTmo = Math.min(9600, tmoMs >= 2000 ? tmoMs : 9500);
-  const key = `${publicBaseUrl}|${type}|${rawId}|${cfg.vidrock ? 1 : 0}|${cfg.cyneva ? 1 : 0}|${cfg.hub4k ? 1 : 0}|${cfg.animesalt ? 1 : 0}|${cfg.miruro ? 1 : 0}|${cfg.moviedokan ? 1 : 0}|${cfg.fojik ? 1 : 0}|${cfg.katdrama ? 1 : 0}|${effectiveTmo}`;
+  const key = `${publicBaseUrl}|${type}|${rawId}|${cfg.vidrock ? 1 : 0}|${cfg.cyneva ? 1 : 0}|${cfg.hub4k ? 1 : 0}|${cfg.animesalt ? 1 : 0}|${cfg.miruro ? 1 : 0}|${cfg.moviedokan ? 1 : 0}|${effectiveTmo}`;
 
   let work = INFLIGHT.get(key);
   if (!work) {
     const deadline = Date.now() + effectiveTmo;
     work = (async () => {
       const metaP = resolveMetaFast(type, rawId);
-      const metaBudget = Math.min(3500, Math.max(2200, effectiveTmo - 4500));
+      const metaBudget = Math.min(2200, Math.max(1500, effectiveTmo - 5500));
       const meta = await Promise.race([metaP, new Promise((r) => setTimeout(() => r(null), metaBudget))]);
       if (!meta) return { streams: [] };
 
@@ -212,8 +203,6 @@ async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
       let asStreams = [];
       let mrStreams = [];
       let mdkStreams = [];
-      let fjStreams = [];
-      let kdStreams = [];
       const tasks = [];
       if (cfg.vidrock) tasks.push(runSourceWithRetry(() => getVidRockStreams(meta, publicBaseUrl, srcDeadline), srcDeadline).then((r) => { vrStreams = r; }));
       if (cfg.cyneva) tasks.push(runSourceWithRetry(() => getCynevaStreams(meta, srcDeadline), srcDeadline).then((r) => { cyStreams = r; }));
@@ -221,8 +210,6 @@ async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
       if (cfg.animesalt) tasks.push(runSourceWithRetry(() => getAnimeSaltStreams(meta, publicBaseUrl, asDeadline), asDeadline).then((r) => { asStreams = r; }));
       if (cfg.miruro) tasks.push(runSourceWithRetry(() => getMiruroStreams(meta, publicBaseUrl, srcDeadline), srcDeadline).then((r) => { mrStreams = r; }));
       if (cfg.moviedokan) tasks.push(runSourceWithRetry(() => getMovieDokanStreams(meta, srcDeadline), srcDeadline).then((r) => { mdkStreams = r; }));
-      if (cfg.fojik && !meta.isSeries) tasks.push(runSourceWithRetry(() => getFojikStreams(meta, srcDeadline), srcDeadline).then((r) => { fjStreams = r; }));
-      if (cfg.katdrama) tasks.push(runSourceWithRetry(() => getKatDramaStreams(meta, srcDeadline), srcDeadline).then((r) => { kdStreams = r; }));
 
       const outerWait = Math.max(250, deadline - Date.now() - 110);
       await Promise.race([Promise.all(tasks), new Promise((r) => setTimeout(r, outerWait))]);
@@ -230,7 +217,7 @@ async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
         const remE = Math.min(180, Math.max(0, deadline - Date.now() - 120));
         if (remE > 30) await Promise.race([meta._enrichP, new Promise((r) => setTimeout(r, remE))]);
       }
-      const all = [...vrStreams, ...cyStreams, ...hubStreams, ...asStreams, ...mrStreams, ...mdkStreams, ...fjStreams, ...kdStreams];
+      const all = [...vrStreams, ...cyStreams, ...hubStreams, ...asStreams, ...mrStreams, ...mdkStreams];
       if (meta.isSeries && meta.epTitle) {
         const tag = ` \u23e3 S${meta.season}E${meta.episode}\n`;
         const fullTag = ` \u23e3 S${meta.season}E${meta.episode} \u2022 ${meta.epTitle}\n`;
@@ -555,16 +542,14 @@ function createServer() {
         name: 'texa',
         version: BASE_MANIFEST.version,
         miruroPool: miruroPool.poolStatus(),
-        fojikPool: fojikPool.stats(),
       });
     }
 
     if (path === '/_diag') {
-      await Promise.allSettled([miruroPool.refreshPool(true), fojikPool.refreshPool(true)]);
+      await miruroPool.refreshPool(true);
       return sendJson(res, 200, {
         ok: 1,
         miruroPool: miruroPool.poolStatus(),
-        fojikPool: fojikPool.stats(),
       });
     }
 
@@ -617,10 +602,8 @@ if (require.main === module) {
     console.log(`Texa addon listening on 0.0.0.0:${PORT}`);
     miruroPool.startDaemon();
     miruroPool.refreshPool(false).catch(() => {});
-    fojikPool.refreshPool(false).catch(() => {});
     setInterval(() => {
       miruroPool.refreshPool(false).catch(() => {});
-      fojikPool.refreshPool(false).catch(() => {});
     }, 3 * 60 * 1000).unref();
   });
 }

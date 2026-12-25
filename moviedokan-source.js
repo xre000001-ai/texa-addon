@@ -256,12 +256,12 @@ async function resolveTicketEntry(entry, postUrl, deadlineMs) {
   const tm = /<a[^>]+id=["']link["'][^>]*href=["']([^"']+)["']/i.exec(lRes.text)
     || /href=["'](https?:\/\/[^"']*(?:dldokan|fastdokan|linkshield)[^"']*)["']/i.exec(lRes.text);
   if (tm) ticket = decodeHtml(tm[1]);
-  if (!ticket) return [];
+  if (!ticket || /drive\.google\.com/i.test(ticket)) return [];
 
   let dlTargets = [];
   if (/dldokan\./i.test(ticket)) {
     dlTargets.push({ url: ticket, ref: lRes.url });
-  } else if (/fastdokan\.top\/gets\/|linkshield\.[^/]+\/gets\//i.test(ticket)) {
+  } else if (/fastdokan\.top\/gets\/|linkshield\.[^/]+\/(?:gets|view)\//i.test(ticket)) {
     const gRes = await fetchHttp(ticket, { referer: lRes.url }, Math.min(3000, deadlineMs - Date.now())).catch(() => null);
     if (gRes && gRes.ok) {
       for (const m of gRes.text.matchAll(/href=["'](https?:\/\/[^"']*dldokan\.[^"']+\/file\/[^"']+)["']/gi)) {
@@ -331,6 +331,7 @@ async function getMovieDokanStreams(meta, deadlineMs = Date.now() + 9200) {
   for (const grp of resolvedGroups) {
     for (const item of grp) {
       if (!item || !item.url || seen.has(item.url) || isForbidden10Gbps(item.server, item.url)) continue;
+      if (process.env.MDK_GD !== '1' && (/googleusercontent\.com/i.test(item.url) || /^g[\s-]*direct$/i.test(String(item.server || '')))) continue;
       seen.add(item.url);
       raw.push(item);
     }
