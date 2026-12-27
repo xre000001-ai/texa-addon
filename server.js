@@ -28,25 +28,50 @@ const {
   rewriteMiruroM3u8,
 } = require('./miruro-source');
 const { getMovieDokanStreams } = require('./moviedokan-source');
+const { getCineGoStreams, handleCgPlay } = require('./cinego-source');
+const uh = require('./uncensoredhentai-source');
 const miruroPool = require('./miruro-pool');
 
 const PORT = parseInt(process.env.PORT || '7000', 10);
 const AS_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36';
 
-const BASE_MANIFEST = {
-  id: 'org.stremio.texa',
-  version: require('./package.json').version || '1.6.0',
-  name: 'Texa',
-  description: 'Fast Stremio addon combining VidRock, Cyneva, 4kHdHub, AnimeSalt, Miruro & MovieDokan (no 10Gbps)',
-  resources: ['stream'],
-  types: ['movie', 'series'],
-  idPrefixes: ['tt', 'tmdb'],
-  catalogs: [],
-  behaviorHints: {
-    configurable: true,
-    configurationRequired: false,
-  },
-};
+function buildManifest(cfg) {
+  const showUh = !cfg || cfg.uncensoredhentai !== false;
+  const uhGenres = uh.getGenres();
+  const catalogs = [];
+  if (showUh) {
+    catalogs.push({
+      type: 'series',
+      id: 'uncensoredhentai',
+      name: 'UncensoredHentai (18+)',
+      extra: [
+        { name: 'genre', isRequired: false, options: uhGenres.map((g) => g.name) },
+        { name: 'search', isRequired: false },
+        { name: 'skip', isRequired: false },
+      ],
+    });
+  }
+  const resources = [];
+  if (catalogs.length) resources.push('catalog');
+  if (showUh) resources.push({ name: 'meta', types: ['series'], idPrefixes: ['uh'] });
+  resources.push({ name: 'stream', types: ['movie', 'series'], idPrefixes: showUh ? ['tt', 'tmdb', 'uh'] : ['tt', 'tmdb'] });
+  return {
+    id: 'org.stremio.texa',
+    version: require('./package.json').version || '1.7.0',
+    name: 'Texa',
+    description: 'Fast Stremio addon combining VidRock, Cyneva, 4kHdHub, AnimeSalt, Miruro, MovieDokan, CineGo & UncensoredHentai (no 10Gbps)',
+    resources,
+    types: ['movie', 'series'],
+    idPrefixes: showUh ? ['tt', 'tmdb', 'uh'] : ['tt', 'tmdb'],
+    catalogs,
+    behaviorHints: {
+      configurable: true,
+      configurationRequired: false,
+    },
+  };
+}
+
+const BASE_MANIFEST = buildManifest(null);
 
 function getPublicBaseUrl(req) {
   if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/+$/, '');
@@ -74,10 +99,13 @@ function parseCfg(cfgStr) {
     animesalt: true,
     miruro: true,
     moviedokan: true,
+    cinego: true,
+    uncensoredhentai: true,
   };
   if (!cfgStr) return out;
   try {
-    const obj = JSON.parse(Buffer.from(cfgStr, 'base64url').toString('utf8'));
+    const b64 = String(cfgStr).replace(/-/g, '+').replace(/_/g, '/');
+    const obj = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
     if (obj && typeof obj === 'object') {
       if (obj.vr === 0 || obj.vidrock === false) out.vidrock = false;
       if (obj.cy === 0 || obj.cyneva === false) out.cyneva = false;
@@ -85,6 +113,8 @@ function parseCfg(cfgStr) {
       if (obj.as === 0 || obj.animesalt === false) out.animesalt = false;
       if (obj.mr === 0 || obj.miruro === false) out.miruro = false;
       if (obj.mdk === 0 || obj.moviedokan === false) out.moviedokan = false;
+      if (obj.cg === 0 || obj.cinego === false) out.cinego = false;
+      if (obj.uh === 0 || obj.uncensoredhentai === false) out.uncensoredhentai = false;
     }
   } catch { /* ignore */ }
   return out;
@@ -123,13 +153,15 @@ function renderConfigureHtml(baseUrl) {
 <body>
 <div class="card">
   <h1>Texa Addon</h1>
-  <p>Streams from <strong>VidRock</strong>, <strong>Cyneva</strong>, <strong>4kHdHub</strong>, <strong>AnimeSalt</strong>, <strong>Miruro</strong> &amp; <strong>MovieDokan</strong> (excluding 10Gbps).</p>
+  <p>Streams from <strong>VidRock</strong>, <strong>Cyneva</strong>, <strong>4kHdHub</strong>, <strong>AnimeSalt</strong>, <strong>Miruro</strong>, <strong>MovieDokan</strong>, <strong>CineGo</strong> &amp; <strong>UncensoredHentai (18+)</strong> (excluding 10Gbps).</p>
   <label><input type="checkbox" id="vr" checked /> Enable VidRock</label>
   <label><input type="checkbox" id="cy" checked /> Enable Cyneva</label>
   <label><input type="checkbox" id="hd" checked /> Enable 4kHdHub</label>
   <label><input type="checkbox" id="as" checked /> Enable AnimeSalt</label>
   <label><input type="checkbox" id="mr" checked /> Enable Miruro</label>
   <label><input type="checkbox" id="mdk" checked /> Enable MovieDokan</label>
+  <label><input type="checkbox" id="cg" checked /> Enable CineGo</label>
+  <label><input type="checkbox" id="uh" checked /> Enable UncensoredHentai (18+)</label>
   <div style="margin-top:18px">
     <a class="btn" id="install" href="#">Install in Stremio</a>
     <button class="btn btn-sec" id="copy" type="button">Copy Manifest URL</button>
@@ -138,7 +170,7 @@ function renderConfigureHtml(baseUrl) {
 </div>
 <script>
 const base = ${JSON.stringify(baseUrl)};
-const IDS = ['vr','cy','hd','as','mr','mdk'];
+const IDS = ['vr','cy','hd','as','mr','mdk','cg','uh'];
 function buildUrl() {
   const vals = {};
   let all = true;
@@ -184,7 +216,7 @@ async function runSourceWithRetry(fn, srcDeadline) {
 async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
   const publicBaseUrl = getPublicBaseUrl(req);
   const effectiveTmo = Math.min(9600, tmoMs >= 2000 ? tmoMs : 9500);
-  const key = `${publicBaseUrl}|${type}|${rawId}|${cfg.vidrock ? 1 : 0}|${cfg.cyneva ? 1 : 0}|${cfg.hub4k ? 1 : 0}|${cfg.animesalt ? 1 : 0}|${cfg.miruro ? 1 : 0}|${cfg.moviedokan ? 1 : 0}|${effectiveTmo}`;
+  const key = `${publicBaseUrl}|${type}|${rawId}|${cfg.vidrock ? 1 : 0}|${cfg.cyneva ? 1 : 0}|${cfg.hub4k ? 1 : 0}|${cfg.animesalt ? 1 : 0}|${cfg.miruro ? 1 : 0}|${cfg.moviedokan ? 1 : 0}|${cfg.cinego ? 1 : 0}|${cfg.uncensoredhentai ? 1 : 0}|${effectiveTmo}`;
 
   let work = INFLIGHT.get(key);
   if (!work) {
@@ -203,6 +235,8 @@ async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
       let asStreams = [];
       let mrStreams = [];
       let mdkStreams = [];
+      let cgStreams = [];
+      let uhStreams = [];
       const tasks = [];
       if (cfg.vidrock) tasks.push(runSourceWithRetry(() => getVidRockStreams(meta, publicBaseUrl, srcDeadline), srcDeadline).then((r) => { vrStreams = r; }));
       if (cfg.cyneva) tasks.push(runSourceWithRetry(() => getCynevaStreams(meta, srcDeadline), srcDeadline).then((r) => { cyStreams = r; }));
@@ -210,6 +244,8 @@ async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
       if (cfg.animesalt) tasks.push(runSourceWithRetry(() => getAnimeSaltStreams(meta, publicBaseUrl, asDeadline), asDeadline).then((r) => { asStreams = r; }));
       if (cfg.miruro) tasks.push(runSourceWithRetry(() => getMiruroStreams(meta, publicBaseUrl, srcDeadline), srcDeadline).then((r) => { mrStreams = r; }));
       if (cfg.moviedokan) tasks.push(runSourceWithRetry(() => getMovieDokanStreams(meta, srcDeadline), srcDeadline).then((r) => { mdkStreams = r; }));
+      if (cfg.cinego) tasks.push(runSourceWithRetry(() => getCineGoStreams(meta, publicBaseUrl, srcDeadline), srcDeadline).then((r) => { cgStreams = r; }));
+      if (cfg.uncensoredhentai) tasks.push(runSourceWithRetry(() => uh.getUhStreams(rawId, meta, meta.episode || 1, publicBaseUrl, srcDeadline), srcDeadline).then((r) => { uhStreams = r; }));
 
       const outerWait = Math.max(250, deadline - Date.now() - 110);
       await Promise.race([Promise.all(tasks), new Promise((r) => setTimeout(r, outerWait))]);
@@ -217,7 +253,7 @@ async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
         const remE = Math.min(180, Math.max(0, deadline - Date.now() - 120));
         if (remE > 30) await Promise.race([meta._enrichP, new Promise((r) => setTimeout(r, remE))]);
       }
-      const all = [...vrStreams, ...cyStreams, ...hubStreams, ...asStreams, ...mrStreams, ...mdkStreams];
+      const all = [...vrStreams, ...cyStreams, ...hubStreams, ...asStreams, ...mrStreams, ...mdkStreams, ...cgStreams, ...uhStreams];
       if (meta.isSeries && meta.epTitle) {
         const tag = ` \u23e3 S${meta.season}E${meta.episode}\n`;
         const fullTag = ` \u23e3 S${meta.season}E${meta.episode} \u2022 ${meta.epTitle}\n`;
@@ -558,8 +594,14 @@ function createServer() {
       return res.end(renderConfigureHtml(getPublicBaseUrl(req)));
     }
 
-    if (path === '/manifest.json' || /^\/cfg\/[^/]+\/manifest\.json$/.test(path)) {
-      return sendJson(res, 200, BASE_MANIFEST);
+    if (path === '/manifest.json') {
+      await uh.discoverGenres(false).catch(() => {});
+      return sendJson(res, 200, buildManifest(null));
+    }
+    const cfgManM = /^\/cfg\/([^/]+)\/manifest\.json$/.exec(path);
+    if (cfgManM) {
+      await uh.discoverGenres(false).catch(() => {});
+      return sendJson(res, 200, buildManifest(parseCfg(cfgManM[1])));
     }
 
     if (path === '/vr-play' || /^\/vr-play\/[^/]+\.(?:m3u8|ts)$/i.test(path)) {
@@ -578,10 +620,53 @@ function createServer() {
       return handleMrPlay(req, res, urlObj);
     }
 
+    if (path === '/cg-play' || /^\/cg-play\/[^/]+\.(?:m3u8|ts)$/i.test(path)) {
+      return handleCgPlay(req, res, urlObj, getPublicBaseUrl(req));
+    }
+
+    if (path === '/uh-play' || /^\/uh-play\/[^/]+\.mp4$/i.test(path)) {
+      return uh.handleUhPlay(req, res, urlObj);
+    }
+
+    const uhImgM = /^\/uh\/img\/([A-Za-z0-9_-]+)(?:\.[a-z0-9]+)?$/i.exec(path);
+    if (uhImgM) {
+      return uh.handleUhImageProxy(req, res, uhImgM[1]);
+    }
+
     const tmoParam = parseInt(urlObj.searchParams.get('tmo') || '0', 10);
     const tmoMs = Number.isFinite(tmoParam) ? Math.min(15000, Math.max(0, tmoParam)) : 0;
 
-    let m = /^\/stream\/([^/]+)\/([^/]+)\.json$/.exec(path);
+    let decodedPath = path;
+    try { decodedPath = decodeURIComponent(path); } catch { decodedPath = path; }
+
+    let m = /^(?:\/cfg\/([^/]+))?\/catalog\/series\/uncensoredhentai(?:\/(.*))?\.json$/.exec(decodedPath);
+    if (m) {
+      const reqCfg = parseCfg(m[1] || null);
+      if (!reqCfg.uncensoredhentai) return sendJson(res, 200, { metas: [] });
+      const ex = {};
+      if (m[2]) m[2].split('&').forEach((kv) => { const idx = kv.indexOf('='); if (idx > 0) ex[kv.slice(0, idx)] = decodeURIComponent(kv.slice(idx + 1)); });
+      for (const [qk, qv] of urlObj.searchParams) if (!ex[qk]) ex[qk] = qv;
+      const metas = await uh.getCatalog(ex.genre || '', ex.search || '', Number(ex.skip || 0) || 0, tmoMs || 9500, getPublicBaseUrl(req)).catch(() => []);
+      return sendJson(res, 200, { metas });
+    }
+
+    m = /^(?:\/cfg\/([^/]+))?\/meta\/series\/uh:([^/.]+?)(?:[:/]\d+[:/]\d+)?\.json$/.exec(decodedPath);
+    if (m) {
+      const reqCfg = parseCfg(m[1] || null);
+      if (!reqCfg.uncensoredhentai) return sendJson(res, 200, { meta: null });
+      const meta = await uh.getMeta(m[2], tmoMs || 9500, getPublicBaseUrl(req)).catch(() => null);
+      return sendJson(res, 200, { meta });
+    }
+
+    m = /^(?:\/cfg\/([^/]+))?\/stream\/series\/(uh:[^/]+)\.json$/.exec(decodedPath);
+    if (m) {
+      const reqCfg = parseCfg(m[1] || null);
+      if (!reqCfg.uncensoredhentai) return sendJson(res, 200, { streams: [] });
+      const streams = await uh.getUhStreams(m[2], null, 1, getPublicBaseUrl(req), Date.now() + (tmoMs || 9500)).catch(() => []);
+      return sendJson(res, 200, { streams });
+    }
+
+    m = /^\/stream\/([^/]+)\/([^/]+)\.json$/.exec(path);
     if (m) {
       return handleStream(req, res, m[1], m[2], parseCfg(null), tmoMs);
     }
@@ -602,10 +687,11 @@ if (require.main === module) {
     console.log(`Texa addon listening on 0.0.0.0:${PORT}`);
     miruroPool.startDaemon();
     miruroPool.refreshPool(false).catch(() => {});
+    uh.discoverGenres(false).catch(() => {});
     setInterval(() => {
       miruroPool.refreshPool(false).catch(() => {});
     }, 3 * 60 * 1000).unref();
   });
 }
 
-module.exports = { createServer, BASE_MANIFEST, getPublicBaseUrl };
+module.exports = { createServer, BASE_MANIFEST, buildManifest, getPublicBaseUrl };

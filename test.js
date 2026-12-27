@@ -648,6 +648,44 @@ async function runLiveIntegrationTests() {
     console.log(`   MovieDokan direct Killer (2026)=${mdkDirect.length}`);
     assert.ok(mdkDirect.length >= 1, `Expected >=1 live MovieDokan stream on Killer (2026), got ${mdkDirect.length}`);
 
+    // 9. Live CineGo (Inception + Breaking Bad) & UncensoredHentai (catalog + meta + stream + MP4 Range)
+    console.log('9. Live CineGo & UncensoredHentai tests...');
+    const cg = require('./cinego-source');
+    assert.equal(cg.xorHexKey('player', '2756-1'), '212426253e22');
+    const cgToken = cg.signCgToken({ u: 'https://example.com/a.ts', k: 'seg' });
+    assert.equal(cg.verifyCgToken(cgToken).u, 'https://example.com/a.ts');
+    const cgCfg = Buffer.from(JSON.stringify({ vr: 0, cy: 0, hd: 0, as: 0, mr: 0, mdk: 0, cg: 1, uh: 0 })).toString('base64url');
+    const cgIncep = await (await fetch(`${base}/cfg/${cgCfg}/stream/movie/tt1375666.json?tmo=10000`)).json();
+    console.log(`   CineGo Inception streams=${cgIncep.streams.length}`);
+    assert.ok(cgIncep.streams.length >= 1, 'Expected >=1 CineGo stream on Inception');
+    assert.ok(cgIncep.streams[0].url.includes('/cg-play/'), 'Expected /cg-play proxy URL on CineGo');
+    const cgM3Res = await fetch(cgIncep.streams[0].url, { signal: AbortSignal.timeout(10000) });
+    assert.equal(cgM3Res.status, 200);
+    const cgM3Txt = await cgM3Res.text();
+    assert.ok(cgM3Txt.includes('#EXTM3U') && cgM3Txt.includes('/cg-play/seg.ts?t='), 'Expected rewritten CineGo playlist');
+    const cgSegUrl = cgM3Txt.split('\n').find((l) => l.includes('/cg-play/seg.ts?t=')).trim();
+    const cgSegRes = await fetch(cgSegUrl, { headers: { Range: 'bytes=0-1023' }, signal: AbortSignal.timeout(10000) });
+    assert.ok(cgSegRes.status === 200 || cgSegRes.status === 206);
+    assert.match(cgSegRes.headers.get('content-type') || '', /^video\//i, 'CineGo segment Content-Type must be video/*');
+    await cgSegRes.body?.cancel();
+
+    const uhCat = await (await fetch(`${base}/catalog/series/uncensoredhentai/genre=Latest.json?tmo=10000`)).json();
+    console.log(`   UncensoredHentai catalog items=${uhCat.metas.length}`);
+    assert.ok(uhCat.metas.length >= 10, 'Expected >=10 UncensoredHentai catalog items');
+    const uhFirst = uhCat.metas[0];
+    assert.ok(uhFirst.id.startsWith('uh:'));
+    const uhMeta = await (await fetch(`${base}/meta/series/${encodeURIComponent(uhFirst.id)}.json?tmo=10000`)).json();
+    assert.ok(uhMeta.meta && Array.isArray(uhMeta.meta.videos) && uhMeta.meta.videos.length >= 1, 'Expected UncensoredHentai meta with episodes');
+    const uhEpId = uhMeta.meta.videos[0].id;
+    const uhStrm = await (await fetch(`${base}/stream/series/${encodeURIComponent(uhEpId)}.json?tmo=12000`)).json();
+    console.log(`   UncensoredHentai streams on ${uhEpId}: ${uhStrm.streams.length}`);
+    assert.ok(uhStrm.streams.length >= 1, 'Expected >=1 UncensoredHentai MP4 stream');
+    assert.ok(uhStrm.streams[0].url.includes('/uh-play/'), 'Expected /uh-play proxy URL on UncensoredHentai');
+    const uhRange = await fetch(uhStrm.streams[0].url, { headers: { Range: 'bytes=0-1023' }, signal: AbortSignal.timeout(10000) });
+    assert.ok(uhRange.status === 200 || uhRange.status === 206, `Expected 200/206 on /uh-play, got ${uhRange.status}`);
+    assert.match(uhRange.headers.get('content-type') || '', /^video\/mp4/i);
+    await uhRange.body?.cancel();
+
     console.log('ALL TEXA TESTS PASSED!');
   } finally {
     srv.close();
