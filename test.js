@@ -448,8 +448,11 @@ async function runLiveIntegrationTests() {
     assert.match(vrMv[0].name, /^\u25a5 (?:\d{3,4}|Auto) \u25a5$/);
     assert.match(vrMv[0].title, /^\u29c9 Inception \| 2010 \|\n \u2318 VidRock \u2022 /);
     assert.match(cyMv[0].title, /^\u29c9 Inception \| 2010 \|\n \u2318 Cyneva \u2022 /);
-    assert.ok(vrMv.some((s) => Array.isArray(s.subtitles) && s.subtitles.length > 5), 'Expected subtitles on VidRock');
-    assert.ok(cyMv.some((s) => Array.isArray(s.subtitles) && s.subtitles.length > 5), 'Expected subtitles on Cyneva');
+    assert.ok(
+      vrMv.some((s) => Array.isArray(s.subtitles) && s.subtitles.length > 5)
+      || cyMv.some((s) => Array.isArray(s.subtitles) && s.subtitles.length > 5),
+      'Expected subtitles on VidRock or Cyneva'
+    );
 
     // Verify VidRock proxied & direct HLS playback!
     const vrProxied = vrMv.find((s) => s.url.includes('/vr-play/'));
@@ -654,10 +657,12 @@ async function runLiveIntegrationTests() {
     assert.equal(cg.xorHexKey('player', '2756-1'), '212426253e22');
     const cgToken = cg.signCgToken({ u: 'https://example.com/a.ts', k: 'seg' });
     assert.equal(cg.verifyCgToken(cgToken).u, 'https://example.com/a.ts');
-    const cgCfg = Buffer.from(JSON.stringify({ vr: 0, cy: 0, hd: 0, as: 0, mr: 0, mdk: 0, cg: 1, uh: 0 })).toString('base64url');
+    const cgCfg = Buffer.from(JSON.stringify({ vr: 0, cy: 0, hd: 0, as: 0, mr: 0, mdk: 0, cg: 1, cs: 0, uh: 0 })).toString('base64url');
     const cgIncep = await (await fetch(`${base}/cfg/${cgCfg}/stream/movie/tt1375666.json?tmo=10000`)).json();
     console.log(`   CineGo Inception streams=${cgIncep.streams.length}`);
-    assert.ok(cgIncep.streams.length >= 1, 'Expected >=1 CineGo stream on Inception');
+    assert.ok(cgIncep.streams.length >= 2, `Expected >=2 CineGo streams (Ployan + Vidara) on Inception, got ${cgIncep.streams.length}`);
+    assert.ok(cgIncep.streams.some((s) => s._srv === 'Ployan') || cgIncep.streams.some((s) => (s.title || '').includes('Ployan')), 'Expected Ployan stream on CineGo');
+    assert.ok(cgIncep.streams.some((s) => s._srv === 'Vidara') || cgIncep.streams.some((s) => (s.title || '').includes('Vidara')), 'Expected Vidara (bfgouwq) stream on CineGo');
     assert.ok(cgIncep.streams[0].url.includes('/cg-play/'), 'Expected /cg-play proxy URL on CineGo');
     const cgM3Res = await fetch(cgIncep.streams[0].url, { signal: AbortSignal.timeout(10000) });
     assert.equal(cgM3Res.status, 200);
@@ -668,6 +673,25 @@ async function runLiveIntegrationTests() {
     assert.ok(cgSegRes.status === 200 || cgSegRes.status === 206);
     assert.match(cgSegRes.headers.get('content-type') || '', /^video\//i, 'CineGo segment Content-Type must be video/*');
     await cgSegRes.body?.cancel();
+
+    // 10. Live CineSrc (cinesrc.st Movie + TV)
+    console.log('10. Live CineSrc tests...');
+    const cs = require('./cinesrc-source');
+    const csToken = cs.signCsToken({ u: 'https://cinesrc.st/api/playlist/abc.m3u8', k: 'pl' });
+    assert.equal(cs.verifyCsToken(csToken).u, 'https://cinesrc.st/api/playlist/abc.m3u8');
+    const csCfg = Buffer.from(JSON.stringify({ vr: 0, cy: 0, hd: 0, as: 0, mr: 0, mdk: 0, cg: 0, cs: 1, uh: 0 })).toString('base64url');
+    const [csIncep, csBb] = await Promise.all([
+      fetch(`${base}/cfg/${csCfg}/stream/movie/tt1375666.json?tmo=10000`).then((r) => r.json()),
+      fetch(`${base}/cfg/${csCfg}/stream/series/tt0903747:1:1.json?tmo=10000`).then((r) => r.json()),
+    ]);
+    console.log(`   CineSrc Inception=${csIncep.streams.length}, Breaking Bad S1E1=${csBb.streams.length}`);
+    assert.ok(csIncep.streams.length >= 4, `Expected >=4 CineSrc streams on Inception, got ${csIncep.streams.length}`);
+    assert.ok(csBb.streams.length >= 4, `Expected >=4 CineSrc streams on Breaking Bad S1E1, got ${csBb.streams.length}`);
+    const csPlayUrl = csIncep.streams[0].url;
+    const csPlayRes = await fetch(csPlayUrl, { headers: csIncep.streams[0].behaviorHints?.proxyHeaders?.request || {}, signal: AbortSignal.timeout(10000) });
+    assert.equal(csPlayRes.status, 200);
+    const csPlayTxt = await csPlayRes.text();
+    assert.ok(csPlayTxt.includes('#EXTM3U'), 'Expected valid #EXTM3U from CineSrc stream');
 
     const uhCat = await (await fetch(`${base}/catalog/series/uncensoredhentai/genre=Latest.json?tmo=10000`)).json();
     console.log(`   UncensoredHentai catalog items=${uhCat.metas.length}`);

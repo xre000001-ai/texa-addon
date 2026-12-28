@@ -29,6 +29,7 @@ const {
 } = require('./miruro-source');
 const { getMovieDokanStreams } = require('./moviedokan-source');
 const { getCineGoStreams, handleCgPlay } = require('./cinego-source');
+const { getCineSrcStreams, handleCsPlay } = require('./cinesrc-source');
 const uh = require('./uncensoredhentai-source');
 const miruroPool = require('./miruro-pool');
 
@@ -57,9 +58,9 @@ function buildManifest(cfg) {
   resources.push({ name: 'stream', types: ['movie', 'series'], idPrefixes: showUh ? ['tt', 'tmdb', 'uh'] : ['tt', 'tmdb'] });
   return {
     id: 'org.stremio.texa',
-    version: require('./package.json').version || '1.7.0',
+    version: require('./package.json').version || '1.8.0',
     name: 'Texa',
-    description: 'Fast Stremio addon combining VidRock, Cyneva, 4kHdHub, AnimeSalt, Miruro, MovieDokan, CineGo & UncensoredHentai (no 10Gbps)',
+    description: 'Fast Stremio addon combining VidRock, Cyneva, 4kHdHub, AnimeSalt, Miruro, MovieDokan, CineGo, CineSrc & UncensoredHentai (no 10Gbps)',
     resources,
     types: ['movie', 'series'],
     idPrefixes: showUh ? ['tt', 'tmdb', 'uh'] : ['tt', 'tmdb'],
@@ -100,6 +101,7 @@ function parseCfg(cfgStr) {
     miruro: true,
     moviedokan: true,
     cinego: true,
+    cinesrc: true,
     uncensoredhentai: true,
   };
   if (!cfgStr) return out;
@@ -114,6 +116,7 @@ function parseCfg(cfgStr) {
       if (obj.mr === 0 || obj.miruro === false) out.miruro = false;
       if (obj.mdk === 0 || obj.moviedokan === false) out.moviedokan = false;
       if (obj.cg === 0 || obj.cinego === false) out.cinego = false;
+      if (obj.cs === 0 || obj.cinesrc === false) out.cinesrc = false;
       if (obj.uh === 0 || obj.uncensoredhentai === false) out.uncensoredhentai = false;
     }
   } catch { /* ignore */ }
@@ -153,7 +156,7 @@ function renderConfigureHtml(baseUrl) {
 <body>
 <div class="card">
   <h1>Texa Addon</h1>
-  <p>Streams from <strong>VidRock</strong>, <strong>Cyneva</strong>, <strong>4kHdHub</strong>, <strong>AnimeSalt</strong>, <strong>Miruro</strong>, <strong>MovieDokan</strong>, <strong>CineGo</strong> &amp; <strong>UncensoredHentai (18+)</strong> (excluding 10Gbps).</p>
+  <p>Streams from <strong>VidRock</strong>, <strong>Cyneva</strong>, <strong>4kHdHub</strong>, <strong>AnimeSalt</strong>, <strong>Miruro</strong>, <strong>MovieDokan</strong>, <strong>CineGo</strong>, <strong>CineSrc</strong> &amp; <strong>UncensoredHentai (18+)</strong> (excluding 10Gbps).</p>
   <label><input type="checkbox" id="vr" checked /> Enable VidRock</label>
   <label><input type="checkbox" id="cy" checked /> Enable Cyneva</label>
   <label><input type="checkbox" id="hd" checked /> Enable 4kHdHub</label>
@@ -161,6 +164,7 @@ function renderConfigureHtml(baseUrl) {
   <label><input type="checkbox" id="mr" checked /> Enable Miruro</label>
   <label><input type="checkbox" id="mdk" checked /> Enable MovieDokan</label>
   <label><input type="checkbox" id="cg" checked /> Enable CineGo</label>
+  <label><input type="checkbox" id="cs" checked /> Enable CineSrc</label>
   <label><input type="checkbox" id="uh" checked /> Enable UncensoredHentai (18+)</label>
   <div style="margin-top:18px">
     <a class="btn" id="install" href="#">Install in Stremio</a>
@@ -170,7 +174,7 @@ function renderConfigureHtml(baseUrl) {
 </div>
 <script>
 const base = ${JSON.stringify(baseUrl)};
-const IDS = ['vr','cy','hd','as','mr','mdk','cg','uh'];
+const IDS = ['vr','cy','hd','as','mr','mdk','cg','cs','uh'];
 function buildUrl() {
   const vals = {};
   let all = true;
@@ -216,7 +220,7 @@ async function runSourceWithRetry(fn, srcDeadline) {
 async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
   const publicBaseUrl = getPublicBaseUrl(req);
   const effectiveTmo = Math.min(9600, tmoMs >= 2000 ? tmoMs : 9500);
-  const key = `${publicBaseUrl}|${type}|${rawId}|${cfg.vidrock ? 1 : 0}|${cfg.cyneva ? 1 : 0}|${cfg.hub4k ? 1 : 0}|${cfg.animesalt ? 1 : 0}|${cfg.miruro ? 1 : 0}|${cfg.moviedokan ? 1 : 0}|${cfg.cinego ? 1 : 0}|${cfg.uncensoredhentai ? 1 : 0}|${effectiveTmo}`;
+  const key = `${publicBaseUrl}|${type}|${rawId}|${cfg.vidrock ? 1 : 0}|${cfg.cyneva ? 1 : 0}|${cfg.hub4k ? 1 : 0}|${cfg.animesalt ? 1 : 0}|${cfg.miruro ? 1 : 0}|${cfg.moviedokan ? 1 : 0}|${cfg.cinego ? 1 : 0}|${cfg.cinesrc ? 1 : 0}|${cfg.uncensoredhentai ? 1 : 0}|${effectiveTmo}`;
 
   let work = INFLIGHT.get(key);
   if (!work) {
@@ -236,6 +240,7 @@ async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
       let mrStreams = [];
       let mdkStreams = [];
       let cgStreams = [];
+      let csStreams = [];
       let uhStreams = [];
       const tasks = [];
       if (cfg.vidrock) tasks.push(runSourceWithRetry(() => getVidRockStreams(meta, publicBaseUrl, srcDeadline), srcDeadline).then((r) => { vrStreams = r; }));
@@ -245,6 +250,7 @@ async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
       if (cfg.miruro) tasks.push(runSourceWithRetry(() => getMiruroStreams(meta, publicBaseUrl, srcDeadline), srcDeadline).then((r) => { mrStreams = r; }));
       if (cfg.moviedokan) tasks.push(runSourceWithRetry(() => getMovieDokanStreams(meta, srcDeadline), srcDeadline).then((r) => { mdkStreams = r; }));
       if (cfg.cinego) tasks.push(runSourceWithRetry(() => getCineGoStreams(meta, publicBaseUrl, srcDeadline), srcDeadline).then((r) => { cgStreams = r; }));
+      if (cfg.cinesrc) tasks.push(runSourceWithRetry(() => getCineSrcStreams(meta, publicBaseUrl, srcDeadline), srcDeadline).then((r) => { csStreams = r; }));
       if (cfg.uncensoredhentai) tasks.push(runSourceWithRetry(() => uh.getUhStreams(rawId, meta, meta.episode || 1, publicBaseUrl, srcDeadline), srcDeadline).then((r) => { uhStreams = r; }));
 
       const outerWait = Math.max(250, deadline - Date.now() - 110);
@@ -253,7 +259,7 @@ async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
         const remE = Math.min(180, Math.max(0, deadline - Date.now() - 120));
         if (remE > 30) await Promise.race([meta._enrichP, new Promise((r) => setTimeout(r, remE))]);
       }
-      const all = [...vrStreams, ...cyStreams, ...hubStreams, ...asStreams, ...mrStreams, ...mdkStreams, ...cgStreams, ...uhStreams];
+      const all = [...vrStreams, ...cyStreams, ...hubStreams, ...asStreams, ...mrStreams, ...mdkStreams, ...cgStreams, ...csStreams, ...uhStreams];
       if (meta.isSeries && meta.epTitle) {
         const tag = ` \u23e3 S${meta.season}E${meta.episode}\n`;
         const fullTag = ` \u23e3 S${meta.season}E${meta.episode} \u2022 ${meta.epTitle}\n`;
@@ -622,6 +628,10 @@ function createServer() {
 
     if (path === '/cg-play' || /^\/cg-play\/[^/]+\.(?:m3u8|ts)$/i.test(path)) {
       return handleCgPlay(req, res, urlObj, getPublicBaseUrl(req));
+    }
+
+    if (path === '/cs-play' || /^\/cs-play\/[^/]+\.(?:m3u8|ts)$/i.test(path)) {
+      return handleCsPlay(req, res, urlObj, getPublicBaseUrl(req));
     }
 
     if (path === '/uh-play' || /^\/uh-play\/[^/]+\.mp4$/i.test(path)) {

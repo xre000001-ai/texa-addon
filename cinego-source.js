@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 
 const CINEGO_BASE = (process.env.CINEGO_BASE || 'https://cinego.co').replace(/\/+$/, '');
 const PLOYAN_BASE = (process.env.PLOYAN_BASE || 'https://ployan.me').replace(/\/+$/, '');
+const VIDARA_API_BASE = (process.env.VIDARA_API_BASE || 'https://bfgouwq.work').replace(/\/+$/, '');
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36';
 const TOKEN_SECRET = process.env.TEXA_TOKEN_SECRET || crypto.createHash('sha256').update('texa-cinego-secret-v1').digest();
 
@@ -60,6 +61,19 @@ function encryptPloyanReq(plain, secret = 'player') {
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   const ct = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final(), cipher.getAuthTag()]);
   return `${salt.toString('hex')}-${iv.toString('hex')}-${ct.toString('hex')}`;
+}
+
+function decryptPloyanResp(enc, secret = 'player') {
+  const [saltHex, ivHex, ctHex] = String(enc || '').split('-');
+  if (!saltHex || !ivHex || !ctHex) return '';
+  const salt = Buffer.from(saltHex, 'hex');
+  const iv = Buffer.from(ivHex, 'hex');
+  const all = Buffer.from(ctHex, 'hex');
+  if (all.length < 16) return '';
+  const key = crypto.pbkdf2Sync(secret, salt, 1000, 32, 'sha256');
+  const dec = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  dec.setAuthTag(all.subarray(all.length - 16));
+  return Buffer.concat([dec.update(all.subarray(0, all.length - 16)), dec.final()]).toString('utf8');
 }
 
 function xorHexKey(key, val) {
@@ -185,14 +199,14 @@ function parseMasterVariants(m3u8Text, baseUrl) {
   return variants;
 }
 
-function rewriteCgM3u8(text, baseUrl, publicBaseUrl) {
+function rewriteCgM3u8(text, baseUrl, publicBaseUrl, referer = `${PLOYAN_BASE}/`) {
   const lines = String(text || '').split(/\r?\n/);
   const out = [];
   let nextIsVariant = false;
   const makeUrl = (rawUri, kind = 'seg') => {
     let abs = rawUri;
     try { abs = new URL(rawUri, baseUrl).href; } catch {}
-    const tok = signCgToken({ u: abs, k: kind });
+    const tok = signCgToken({ u: abs, k: kind, r: referer });
     const ext = kind === 'pl' ? 'playlist.m3u8' : 'seg.ts';
     return `${publicBaseUrl}/cg-play/${ext}?t=${encodeURIComponent(tok)}`;
   };
@@ -257,6 +271,40 @@ async function fetchPloyanSubs(mid, epId, timeoutMs = 2800) {
   }
 }
 
+async function fetchVidaraEmbedStream(embedUrl, timeoutMs = 4500) {
+  const m = /\/e\/([A-Za-z0-9]+)(?:-\d+)?$/i.exec(String(embedUrl || '').trim());
+  if (!m) return null;
+  const filecode = m[1];
+  const ref = `${VIDARA_API_BASE}/e/${filecode}`;
+  const r = await fetch(`${VIDARA_API_BASE}/api/stream`, {
+    method: 'POST',
+    headers: {
+      'User-Agent': UA,
+      Referer: ref,
+      Origin: VIDARA_API_BASE,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ filecode, device: 'web', codecs: ['h264', 'h265'] }),
+    signal: AbortSignal.timeout(Math.max(1500, timeoutMs)),
+  }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+  if (!r || !r.streaming_url) return null;
+  const subtitles = [];
+  const rawSubs = Array.isArray(r.subtitles) ? r.subtitles : [];
+  for (let i = 0; i < rawSubs.length && subtitles.length < 15; i++) {
+    const sub = rawSubs[i];
+    const subUrl = sub && (sub.url || sub.file);
+    if (!subUrl || !/^https?:\/\//i.test(String(subUrl))) continue;
+    const lang = mapSubLang(sub.lang || sub.language || sub.label);
+    subtitles.push({
+      id: `cg-vidara-${lang}-${i}`,
+      url: String(subUrl),
+      lang,
+      label: String(sub.label || sub.language || sub.lang || 'Subtitle'),
+    });
+  }
+  return { streamingUrl: String(r.streaming_url), referer: `${VIDARA_API_BASE}/`, subtitles };
+}
+
 async function getCineGoStreams(meta, publicBaseUrl, deadlineMs) {
   if (!meta || !meta.title) return [];
   const cacheKey = `${publicBaseUrl}|${meta.isSeries ? 'tv' : 'mv'}|${meta.tmdbId || meta.imdbId || meta.title}|${meta.season || 0}|${meta.episode || 0}`;
@@ -286,34 +334,59 @@ async function getCineGoStreams(meta, publicBaseUrl, deadlineMs) {
   const epId = meta.isSeries ? (Number(meta.episode) || 1) : 1;
   if (meta.isSeries && detail.eps.length && !detail.eps.includes(epId)) return [];
 
-  const srvList = detail.servers.filter((s) => s === 1);
-  if (!srvList.length) return [];
+  const wantSrvs = detail.servers.filter((s) => s === 1 || s === 5);
+  if (!wantSrvs.length) return [];
 
   const subsP = fetchPloyanSubs(detail.mid, epId, Math.min(2400, rem()));
-
   const ts = Math.floor(Date.now() / 1000);
-  const tok = encryptPloyanReq(`${detail.mid}+${epId}+1+${ts}`, 'player');
-  const getRes = await fetch(`${PLOYAN_BASE}/get/${tok}`, {
-    headers: { 'User-Agent': UA, Referer: `${PLOYAN_BASE}/watch/?v1${epId}`, Accept: 'application/json' },
-    signal: AbortSignal.timeout(Math.min(3200, rem())),
-  }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
 
-  if (!getRes || getRes.code !== 200 || getRes.mode !== 'direct' || !getRes.info) return [];
+  const srvResults = await Promise.all(wantSrvs.map(async (srvId) => {
+    try {
+      const tok = encryptPloyanReq(`${detail.mid}+${epId}+${srvId}+${ts}`, 'player');
+      const getRes = await fetch(`${PLOYAN_BASE}/get/${tok}`, {
+        headers: { 'User-Agent': UA, Referer: `${PLOYAN_BASE}/watch/?v${srvId}${epId}`, Accept: 'application/json' },
+        signal: AbortSignal.timeout(Math.min(3200, rem())),
+      }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      if (!getRes || getRes.code !== 200 || !getRes.info) return null;
 
-  const masterUrl = `${PLOYAN_BASE}/hls/${getRes.info}/master.m3u8`;
-  const mRes = await fetch(masterUrl, {
-    headers: { 'User-Agent': UA, Referer: `${PLOYAN_BASE}/` },
-    signal: AbortSignal.timeout(Math.min(3400, rem())),
-  }).catch(() => null);
-  if (!mRes || !mRes.ok) return [];
-  const masterText = await mRes.text();
-  if (!masterText || !masterText.includes('#EXTM3U')) return [];
+      if (srvId === 1 && getRes.mode === 'direct') {
+        const masterUrl = `${PLOYAN_BASE}/hls/${getRes.info}/master.m3u8`;
+        const mRes = await fetch(masterUrl, {
+          headers: { 'User-Agent': UA, Referer: `${PLOYAN_BASE}/` },
+          signal: AbortSignal.timeout(Math.min(3400, rem())),
+        }).catch(() => null);
+        if (!mRes || !mRes.ok) return null;
+        const masterText = await mRes.text();
+        if (!masterText || !masterText.includes('#EXTM3U')) return null;
+        trimMap(_m3u8Cache, 140);
+        _m3u8Cache.set(masterUrl, { at: Date.now(), text: masterText, finalUrl: mRes.url || masterUrl });
+        return { srvLabel: 'Ployan', masterUrl, masterText, finalUrl: mRes.url || masterUrl, referer: `${PLOYAN_BASE}/`, subtitles: null };
+      }
 
-  trimMap(_m3u8Cache, 140);
-  _m3u8Cache.set(masterUrl, { at: Date.now(), text: masterText, finalUrl: mRes.url || masterUrl });
+      if (srvId === 5 && getRes.mode === 'embed') {
+        const embedUrl = decryptPloyanResp(getRes.info, 'player');
+        if (!embedUrl || !/vidara\./i.test(embedUrl)) return null;
+        const vidara = await fetchVidaraEmbedStream(embedUrl, Math.min(3800, rem())).catch(() => null);
+        if (!vidara || !vidara.streamingUrl) return null;
+        const mRes = await fetch(vidara.streamingUrl, {
+          headers: { 'User-Agent': UA, Referer: vidara.referer },
+          signal: AbortSignal.timeout(Math.min(3400, rem())),
+        }).catch(() => null);
+        if (!mRes || !mRes.ok) return null;
+        const masterText = await mRes.text();
+        if (!masterText || !masterText.includes('#EXTM3U')) return null;
+        trimMap(_m3u8Cache, 140);
+        _m3u8Cache.set(vidara.streamingUrl, { at: Date.now(), text: masterText, finalUrl: mRes.url || vidara.streamingUrl });
+        return { srvLabel: 'Vidara', masterUrl: vidara.streamingUrl, masterText, finalUrl: mRes.url || vidara.streamingUrl, referer: vidara.referer, subtitles: vidara.subtitles };
+      }
+    } catch { /* ignore */ }
+    return null;
+  }));
 
-  const subtitles = await Promise.race([subsP, new Promise((r) => setTimeout(() => r([]), Math.min(300, rem())))]);
-  const subTag = subtitles.length ? `${subtitles.length} Subtitles` : '';
+  const validSrvs = srvResults.filter(Boolean);
+  if (!validSrvs.length) return [];
+
+  const ploySubs = await Promise.race([subsP, new Promise((r) => setTimeout(() => r([]), Math.min(300, rem())))]);
   const origLang = (meta && meta.originalLanguage) ? String(meta.originalLanguage).trim() : 'English';
   const headLine = `\u29c9 ${meta.title}${meta.year ? ` | ${meta.year} |` : ' |'}`;
   const epLine = meta.isSeries
@@ -321,60 +394,65 @@ async function getCineGoStreams(meta, publicBaseUrl, deadlineMs) {
     : '';
   const bingeBase = `cg|${String(meta.tmdbId || meta.imdbId || meta.title)}::${meta.isSeries ? `S${meta.season}E${meta.episode}` : 'm'}`;
 
-  const variants = parseMasterVariants(masterText, mRes.url || masterUrl);
   const out = [];
+  for (const srvObj of validSrvs) {
+    const subtitles = (srvObj.subtitles && srvObj.subtitles.length) ? srvObj.subtitles : ploySubs;
+    const subTag = subtitles.length ? `${subtitles.length} Subtitles` : '';
+    const variants = parseMasterVariants(srvObj.masterText, srvObj.finalUrl);
 
-  if (variants.length) {
-    const byQ = new Map();
-    for (const v of variants) {
-      if (v.q && v.q < 480 && variants.some((x) => x.q >= 480)) continue;
-      const prev = byQ.get(v.q || 0);
-      if (!prev || v.bw > prev.bw) byQ.set(v.q || 0, v);
-    }
-    for (const v of [...byQ.values()].sort((a, b) => (b.q - a.q) || (b.bw - a.bw))) {
-      const qStr = v.q ? String(v.q) : 'Auto';
-      const mbps = v.bw ? `${(v.bw / 1000000).toFixed(1)} Mbps` : '';
-      const metaBits = [origLang, mbps, 'HLS', subTag].filter(Boolean);
+    if (variants.length) {
+      const byQ = new Map();
+      for (const v of variants) {
+        if (v.q && v.q < 480 && variants.some((x) => x.q >= 480)) continue;
+        const prev = byQ.get(v.q || 0);
+        if (!prev || v.bw > prev.bw) byQ.set(v.q || 0, v);
+      }
+      for (const v of [...byQ.values()].sort((a, b) => (b.q - a.q) || (b.bw - a.bw))) {
+        const qStr = v.q ? String(v.q) : 'Auto';
+        const mbps = v.bw ? `${(v.bw / 1000000).toFixed(1)} Mbps` : '';
+        const metaBits = [origLang, mbps, 'HLS', srvObj.srvLabel, subTag].filter(Boolean);
+        const srcLine = ` \u2318 CineGo \u2317 ${metaBits.join(' \u00b7 ')}`;
+        const cardText = [headLine, epLine, srcLine].filter(Boolean).join('\n');
+        const playTok = signCgToken({ u: v.url, k: 'pl', r: srvObj.referer });
+        out.push({
+          _src: 'CineGo',
+          _txSrc: 'cg',
+          _srv: srvObj.srvLabel,
+          _lang: origLang,
+          name: `\u25a5 ${qStr} \u25a5`,
+          quality: v.q ? String(v.q) : '',
+          title: cardText,
+          description: cardText,
+          url: `${publicBaseUrl}/cg-play/cinego-${qStr}.m3u8?t=${encodeURIComponent(playTok)}`,
+          ...(subtitles.length ? { subtitles } : {}),
+          behaviorHints: { notWebReady: false, isBingeable: true, bingeGroup: `${bingeBase}|${srvObj.srvLabel}` },
+        });
+      }
+    } else {
+      const qM = /\/(2160|1440|1080|720|480|360)\//i.exec(srvObj.masterText) || /\/(2160|1440|1080|720|480|360)p?\b/i.exec(String(picked.q || ''));
+      const qNum = qM ? Number(qM[1]) : 1080;
+      const qStr = qNum ? String(qNum) : 'Auto';
+      const metaBits = [origLang, 'HLS', srvObj.srvLabel, subTag].filter(Boolean);
       const srcLine = ` \u2318 CineGo \u2317 ${metaBits.join(' \u00b7 ')}`;
       const cardText = [headLine, epLine, srcLine].filter(Boolean).join('\n');
-      const playTok = signCgToken({ u: v.url, k: 'pl' });
+      const playTok = signCgToken({ u: srvObj.masterUrl, k: 'pl', r: srvObj.referer });
       out.push({
         _src: 'CineGo',
         _txSrc: 'cg',
-        _srv: 'CineGo',
+        _srv: srvObj.srvLabel,
         _lang: origLang,
         name: `\u25a5 ${qStr} \u25a5`,
-        quality: v.q ? String(v.q) : '',
+        quality: qNum ? String(qNum) : '',
         title: cardText,
         description: cardText,
         url: `${publicBaseUrl}/cg-play/cinego-${qStr}.m3u8?t=${encodeURIComponent(playTok)}`,
         ...(subtitles.length ? { subtitles } : {}),
-        behaviorHints: { notWebReady: false, isBingeable: true, bingeGroup: bingeBase },
+        behaviorHints: { notWebReady: false, isBingeable: true, bingeGroup: `${bingeBase}|${srvObj.srvLabel}` },
       });
     }
-  } else {
-    const qM = /\/(2160|1440|1080|720|480|360)\//i.exec(masterText) || /\/(2160|1440|1080|720|480|360)p?\b/i.exec(String(picked.q || ''));
-    const qNum = qM ? Number(qM[1]) : 1080;
-    const qStr = qNum ? String(qNum) : 'Auto';
-    const metaBits = [origLang, 'HLS', subTag].filter(Boolean);
-    const srcLine = ` \u2318 CineGo \u2317 ${metaBits.join(' \u00b7 ')}`;
-    const cardText = [headLine, epLine, srcLine].filter(Boolean).join('\n');
-    const playTok = signCgToken({ u: masterUrl, k: 'pl' });
-    out.push({
-      _src: 'CineGo',
-      _txSrc: 'cg',
-      _srv: 'CineGo',
-      _lang: origLang,
-      name: `\u25a5 ${qStr} \u25a5`,
-      quality: qNum ? String(qNum) : '',
-      title: cardText,
-      description: cardText,
-      url: `${publicBaseUrl}/cg-play/cinego-${qStr}.m3u8?t=${encodeURIComponent(playTok)}`,
-      ...(subtitles.length ? { subtitles } : {}),
-      behaviorHints: { notWebReady: false, isBingeable: true, bingeGroup: bingeBase },
-    });
   }
 
+  out.sort((a, b) => (Number(b.quality) || 0) - (Number(a.quality) || 0));
   if (out.length) {
     trimMap(_streamCache, 100);
     _streamCache.set(cacheKey, { at: Date.now(), streams: out });
@@ -389,6 +467,7 @@ async function handleCgPlay(req, res, urlObj, publicBaseUrl) {
     res.writeHead(400, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
     return res.end('invalid token');
   }
+  const ref = data.r || `${PLOYAN_BASE}/`;
   const isPlaylist = data.k === 'pl' || /\.m3u8(?:$|[?#])/i.test(data.u);
   if (isPlaylist) {
     if (req.method === 'HEAD') {
@@ -408,7 +487,7 @@ async function handleCgPlay(req, res, urlObj, publicBaseUrl) {
         baseUrl = hit.finalUrl || data.u;
       } else {
         const up = await fetch(data.u, {
-          headers: { 'User-Agent': UA, Referer: `${PLOYAN_BASE}/` },
+          headers: { 'User-Agent': UA, Referer: ref },
           redirect: 'follow',
           signal: AbortSignal.timeout(7000),
         });
@@ -425,7 +504,7 @@ async function handleCgPlay(req, res, urlObj, publicBaseUrl) {
         res.writeHead(502, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
         return res.end('invalid m3u8');
       }
-      const rewritten = rewriteCgM3u8(txt, baseUrl, publicBaseUrl);
+      const rewritten = rewriteCgM3u8(txt, baseUrl, publicBaseUrl, ref);
       res.writeHead(200, {
         'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
         'Access-Control-Allow-Origin': '*',
@@ -441,7 +520,7 @@ async function handleCgPlay(req, res, urlObj, publicBaseUrl) {
   const ac = new AbortController();
   const tm = setTimeout(() => ac.abort(), 12000);
   try {
-    const hdrs = { 'User-Agent': UA, Referer: `${PLOYAN_BASE}/` };
+    const hdrs = { 'User-Agent': UA, Referer: ref };
     if (req.headers.range) hdrs.Range = req.headers.range;
     const up = await fetch(data.u, {
       method: req.method === 'HEAD' ? 'HEAD' : 'GET',
@@ -479,6 +558,7 @@ module.exports = {
   getCineGoStreams,
   handleCgPlay,
   encryptPloyanReq,
+  decryptPloyanResp,
   xorHexKey,
   signCgToken,
   verifyCgToken,

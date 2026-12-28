@@ -1,7 +1,7 @@
 {
   "name": "texa-addon",
-  "version": "1.7.0",
-  "description": "Texa Stremio stream addon featuring VidRock, Cyneva, 4kHdHub, AnimeSalt, Miruro, MovieDokan, CineGo & UncensoredHentai",
+  "version": "1.8.0",
+  "description": "Texa Stremio stream addon featuring VidRock, Cyneva, 4kHdHub, AnimeSalt, Miruro, MovieDokan, CineGo, CineSrc & UncensoredHentai",
   "main": "server.js",
   "scripts": {
     "start": "node --max-old-space-size=384 server.js",
