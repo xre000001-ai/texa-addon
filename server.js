@@ -219,7 +219,7 @@ async function runSourceWithRetry(fn, srcDeadline) {
 
 async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
   const publicBaseUrl = getPublicBaseUrl(req);
-  const effectiveTmo = Math.min(9600, tmoMs >= 2000 ? tmoMs : 9500);
+  const effectiveTmo = Math.min(7200, tmoMs >= 2000 ? tmoMs : 6400);
   const key = `${publicBaseUrl}|${type}|${rawId}|${cfg.vidrock ? 1 : 0}|${cfg.cyneva ? 1 : 0}|${cfg.hub4k ? 1 : 0}|${cfg.animesalt ? 1 : 0}|${cfg.miruro ? 1 : 0}|${cfg.moviedokan ? 1 : 0}|${cfg.cinego ? 1 : 0}|${cfg.cinesrc ? 1 : 0}|${cfg.uncensoredhentai ? 1 : 0}|${effectiveTmo}`;
 
   let work = INFLIGHT.get(key);
@@ -227,7 +227,7 @@ async function handleStream(req, res, type, rawId, cfg, tmoMs = 0) {
     const deadline = Date.now() + effectiveTmo;
     work = (async () => {
       const metaP = resolveMetaFast(type, rawId);
-      const metaBudget = Math.min(2200, Math.max(1500, effectiveTmo - 5500));
+      const metaBudget = Math.min(1800, Math.max(1200, effectiveTmo - 4500));
       const meta = await Promise.race([metaP, new Promise((r) => setTimeout(() => r(null), metaBudget))]);
       if (!meta) return { streams: [] };
 
@@ -676,12 +676,12 @@ function createServer() {
       return sendJson(res, 200, { streams });
     }
 
-    m = /^\/stream\/([^/]+)\/([^/]+)\.json$/.exec(path);
+    m = /^\/stream\/([^/]+)\/([^/]+)\.json$/.exec(decodedPath);
     if (m) {
       return handleStream(req, res, m[1], m[2], parseCfg(null), tmoMs);
     }
 
-    m = /^\/cfg\/([^/]+)\/stream\/([^/]+)\/([^/]+)\.json$/.exec(path);
+    m = /^\/cfg\/([^/]+)\/stream\/([^/]+)\/([^/]+)\.json$/.exec(decodedPath);
     if (m) {
       return handleStream(req, res, m[2], m[3], parseCfg(m[1]), tmoMs);
     }

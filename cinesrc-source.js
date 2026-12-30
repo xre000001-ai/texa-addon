@@ -7,8 +7,8 @@ const CINESRC_BASE = (process.env.CINESRC_BASE || 'https://cinesrc.st').replace(
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36';
 const TOKEN_SECRET = process.env.TEXA_TOKEN_SECRET || crypto.createHash('sha256').update('texa-cinesrc-secret-v1').digest();
 
-const MOVIE_PROVIDERS = ['nebula', 'light', 'thunder', 'erebus', 'ember', 'comet', 'aurora', 'tempest', 'paris'];
-const SHOW_PROVIDERS = ['nebula', 'light', 'thunder', 'erebus', 'ember', 'comet', 'aurora', 'tempest', 'mist', 'paris'];
+const MOVIE_PROVIDERS = ['nebula', 'light', 'thunder', 'erebus', 'ember', 'comet', 'aurora', 'tempest', 'blizzard', 'paris'];
+const SHOW_PROVIDERS = ['nebula', 'light', 'thunder', 'erebus', 'ember', 'comet', 'aurora', 'tempest', 'blizzard', 'mist', 'paris'];
 
 const PROVIDER_LABELS = {
   nebula: 'Nebula',
@@ -19,6 +19,7 @@ const PROVIDER_LABELS = {
   comet: 'Comet',
   aurora: 'Aurora',
   tempest: 'Tempest',
+  blizzard: 'Blizzard',
   mist: 'Mist',
   paris: 'Paris',
 };
@@ -180,24 +181,37 @@ async function createSession(assets, meta, timeoutMs = 4500) {
 
   const makeFetch = () => async (url, init = {}) => {
     const u = new URL(String(url), referer);
-    const h = new Headers(init.headers || {});
-    h.set('User-Agent', UA);
-    h.set('Referer', referer);
-    h.set('Origin', CINESRC_BASE);
-    if (u.pathname === '/api/c/issue' || u.pathname === '/api/c/stage2/issue') {
-      h.set('x-cs-r', boot.r);
-      h.set('x-cs-q', qParam);
-      if (u.pathname === '/api/c/issue') h.set('x-cs-p', boot.p);
-    }
-    const ck = cookieHeader();
-    if (ck) h.set('Cookie', ck);
-    const resp = await fetch(u.toString(), {
+    const buildHeaders = () => {
+      const h = new Headers(init.headers || {});
+      h.set('User-Agent', UA);
+      h.set('Referer', referer);
+      h.set('Origin', CINESRC_BASE);
+      if (u.pathname === '/api/c/issue' || u.pathname === '/api/c/stage2/issue') {
+        h.set('x-cs-r', boot.r);
+        h.set('x-cs-q', qParam);
+        if (u.pathname === '/api/c/issue') h.set('x-cs-p', boot.p);
+      }
+      const ck = cookieHeader();
+      if (ck) h.set('Cookie', ck);
+      return h;
+    };
+    let resp = await fetch(u.toString(), {
       method: init.method || 'GET',
-      headers: h,
+      headers: buildHeaders(),
       body: init.body,
       signal: init.signal || AbortSignal.timeout(Math.max(1500, timeoutMs)),
     });
     saveCookies(resp);
+    if (resp.status === 429 && (u.pathname === '/api/c/issue' || u.pathname === '/api/c/stage2/issue')) {
+      await new Promise((r) => setTimeout(r, 350));
+      resp = await fetch(u.toString(), {
+        method: init.method || 'GET',
+        headers: buildHeaders(),
+        body: init.body,
+        signal: init.signal || AbortSignal.timeout(Math.max(1500, timeoutMs)),
+      });
+      saveCookies(resp);
+    }
     return resp;
   };
 
@@ -396,9 +410,20 @@ async function createSession(assets, meta, timeoutMs = 4500) {
     cookieHeader,
     async queryProviders(providers, deadlineMs) {
       const inflight = [];
-      for (const srv of providers) {
-        if (Date.now() > deadlineMs - 650) break;
-        const [c1, c2] = await Promise.all([acApi.gc(), win.__ss2_challenge.gc()]);
+      let rateLimited = false;
+      for (let i = 0; i < providers.length; i++) {
+        const srv = providers[i];
+        if (rateLimited || Date.now() > deadlineMs - 550) break;
+        if (i > 0) await new Promise((r) => setTimeout(r, 65));
+        if (Date.now() > deadlineMs - 550) break;
+        let pair;
+        try {
+          pair = await Promise.all([acApi.gc(), win.__ss2_challenge.gc()]);
+        } catch (err) {
+          if (/429/.test(String(err && err.message))) rateLimited = true;
+          continue;
+        }
+        const [c1, c2] = pair;
         const challenge = `${c1}::c2::${c2}::c3::${boot.r}`;
         const bodyObj = isSeries
           ? { id: tmdbId, type: 'show', season: Number(meta.season) || 1, episode: Number(meta.episode) || 1, challenge, provider: srv }
@@ -469,18 +494,13 @@ async function getCineSrcStreams(meta, publicBaseUrl, deadlineMs) {
   }
 
   const providers = meta.isSeries ? SHOW_PROVIDERS : MOVIE_PROVIDERS;
-  const half = Math.ceil(providers.length / 2);
-  const groups = [providers.slice(0, half), providers.slice(half)];
-
-  const sessions = await Promise.all(
-    groups.map((grp) =>
-      createSession(assets, meta, Math.min(3200, rem()))
-        .then((sess) => sess.queryProviders(grp, deadlineMs))
-        .catch(() => []),
-    ),
-  );
-
-  const results = sessions.flat();
+  let results = [];
+  try {
+    const sess = await createSession(assets, meta, Math.min(3200, rem()));
+    results = await sess.queryProviders(providers, deadlineMs);
+  } catch {
+    results = [];
+  }
   if (!results.length) return [];
 
   const origLang = (meta && meta.originalLanguage) ? String(meta.originalLanguage).trim() : 'English';
